@@ -4,6 +4,7 @@ import com.jio.productinventory.client.CommunicationClient;
 import com.jio.productinventory.dto.*;
 import com.jio.productinventory.entity.*;
 import com.jio.productinventory.events.ProductEventPublisher;
+import com.jio.productinventory.exception.InvalidStatusTransitionException;
 import com.jio.productinventory.exception.ProductNotFoundException;
 import com.jio.productinventory.mapper.ProductMapper;
 import com.jio.productinventory.repository.ProductRepository;
@@ -23,6 +24,8 @@ import org.springframework.util.CollectionUtils;
 
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
 import java.util.stream.Collectors;
@@ -45,6 +48,9 @@ public class ProductService {
 
     @Value("${product.pause.max-days:90}")
     private int pauseMaxDays;
+
+    // Business calendar for pause dates. TO CONFIRM: Asia/Kolkata per ticket 17 contract (C2, C3).
+    private static final ZoneId PAUSE_ZONE = ZoneId.of("Asia/Kolkata");
 
     // ── CREATE ──────────────────────────────────────────────
 
@@ -231,6 +237,40 @@ public class ProductService {
     }
 
     /**
+     * Changes the resume date of a suspended product (PATCH /product/{id}/pause).
+     * The new date must be strictly after today (PAUSE_ZONE) and no later than
+     * 90 days after the original pause start, counted cumulatively.
+     * Does not send SMS and does not publish events.
+     */
+    public ProductDto extendPause(String id, ExtendPauseRequestDto dto) {
+        Product product = productRepository.findByIdWithCollections(id)
+                .orElseThrow(() -> new ProductNotFoundException(id));
+
+        if (product.getStatus() != ProductStatusType.suspended) {
+            throw new InvalidStatusTransitionException(
+                    "Invalid Status Transition: product is not suspended");
+        }
+
+        LocalDate pauseStartDay = findPauseStartDay(product)
+                .orElseThrow(() -> new InvalidStatusTransitionException(
+                        "RESUME_DATE_NO_PAUSE_START: no pause start found in status history"));
+
+        LocalDate resumeDate = parseExtendedResumeDate(dto.getResumeDate());
+        LocalDate today = LocalDate.now(PAUSE_ZONE);
+        validateExtendedResumeDate(resumeDate, pauseStartDay, today);
+
+        product.setResumeDate(resumeDate);
+        appendStatusHistoryWithResume(product, ProductStatusType.suspended, ProductStatusType.suspended,
+                null, null, resumeDate);
+
+        Product saved = productRepository.save(product);
+        ProductDto result = mapper.toDto(saved);
+
+        log.info("Pause extended: id={} resumeDate={}", id, resumeDate);
+        return result;
+    }
+
+    /**
      * Scheduled job that resumes Products whose pause window has elapsed.
      * Runs hourly by default; overridable via product.pause.auto-resume-cron.
      */
@@ -268,6 +308,43 @@ public class ProductService {
             throw new IllegalArgumentException(
                     "resumeDate must be between " + pauseMinDays + " and " + pauseMaxDays +
                     " days from today.");
+        }
+    }
+
+    /**
+     * Pause start = Kolkata calendar day of the latest history row that moved the
+     * product into suspended from a non-suspended status. Null fromStatus counts as non-suspended.
+     * Suspended-to-suspended rows (resume extensions) are never pause starts.
+     */
+    private Optional<LocalDate> findPauseStartDay(Product product) {
+        return product.getStatusHistory().stream()
+                .filter(h -> ProductStatusType.suspended.name().equals(h.getToStatus()))
+                .filter(h -> !ProductStatusType.suspended.name().equals(h.getFromStatus()))
+                .max(Comparator.comparing(ProductStatusHistory::getChangedAt))
+                .map(h -> h.getChangedAt().atZoneSameInstant(PAUSE_ZONE).toLocalDate());
+    }
+
+    private LocalDate parseExtendedResumeDate(String raw) {
+        if (raw == null || raw.isBlank()) {
+            throw new IllegalArgumentException("RESUME_DATE_REQUIRED: resumeDate is required (yyyy-MM-dd).");
+        }
+        try {
+            return LocalDate.parse(raw);
+        } catch (DateTimeParseException e) {
+            throw new IllegalArgumentException("RESUME_DATE_REQUIRED: resumeDate must be a valid date (yyyy-MM-dd).");
+        }
+    }
+
+    private void validateExtendedResumeDate(LocalDate resumeDate, LocalDate pauseStartDay, LocalDate today) {
+        if (!resumeDate.isAfter(today)) {
+            throw new IllegalArgumentException(
+                    "RESUME_DATE_NOT_IN_FUTURE: resumeDate must be after today.");
+        }
+        LocalDate cap = pauseStartDay.plusDays(pauseMaxDays);
+        if (resumeDate.isAfter(cap)) {
+            throw new IllegalArgumentException(
+                    "RESUME_DATE_BEYOND_CAP: resumeDate must be on or before " + cap +
+                    " (" + pauseMaxDays + " days after pause start).");
         }
     }
 

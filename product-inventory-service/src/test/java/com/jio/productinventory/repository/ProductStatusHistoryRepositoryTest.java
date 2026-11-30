@@ -79,6 +79,45 @@ class ProductStatusHistoryRepositoryTest {
     }
 
     @Test
+    void countPausesInWindow_countsOnlyThisProductsPausesInsideWindow() {
+        Product product = productRepository.save(buildProduct("Jio Plan"));
+        Product other = productRepository.save(buildProduct("Other Plan"));
+        OffsetDateTime until = OffsetDateTime.parse("2026-06-15T10:00:00Z");
+        OffsetDateTime from = until.minusMonths(12);
+        String patchReason = "Status updated via PATCH";
+
+        // counted: upper bound (inclusive), just inside lower bound, null reason and resumeDate
+        productStatusHistoryRepository.save(buildHistory(product, "active", "suspended", until));
+        productStatusHistoryRepository.save(
+                buildHistory(product, "active", "suspended", from.plusDays(1)));
+        ProductStatusHistory bare = buildHistory(product, "active", "suspended", until.minusDays(5));
+        bare.setReason(null);
+        bare.setResumeDate(null);
+        productStatusHistoryRepository.save(bare);
+
+        // not counted
+        productStatusHistoryRepository.save(buildHistory(product, "active", "suspended", from));
+        productStatusHistoryRepository.save(
+                buildHistory(product, "active", "suspended", until.plusSeconds(1)));
+        productStatusHistoryRepository.save(
+                buildHistory(product, "suspended", "active", until.minusDays(2)));
+        ProductStatusHistory patched = buildHistory(product, "active", "suspended", until.minusDays(3));
+        patched.setReason(patchReason);
+        productStatusHistoryRepository.save(patched);
+        productStatusHistoryRepository.save(
+                buildHistory(product, null, "suspended", until.minusDays(4)));   // created suspended
+        productStatusHistoryRepository.save(
+                buildHistory(other, "active", "suspended", until.minusDays(1)));
+        em.flush();
+        em.clear();
+
+        assertThat(productStatusHistoryRepository.countPausesInWindow(
+                product.getId(), patchReason, from, until)).isEqualTo(3);
+        assertThat(productStatusHistoryRepository.countPausesInWindow(
+                other.getId(), patchReason, from, until)).isEqualTo(1);
+    }
+
+    @Test
     void findByProductIdOrderByChangedAtAsc_noHistory_returnsEmptyList() {
         Product product = productRepository.save(buildProduct("New Plan"));
         em.flush();

@@ -2,6 +2,7 @@ package com.jio.productinventory.repository;
 
 import com.jio.productinventory.entity.Product;
 import com.jio.productinventory.entity.ProductStatusType;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.*;
@@ -23,6 +24,11 @@ public interface ProductRepository extends JpaRepository<Product, String>, JpaSp
         WHERE p.id = :id
         """)
     Optional<Product> findByIdWithCollections(@Param("id") String id);
+
+    // Row lock held until commit; serialises concurrent pauses of one product
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT p FROM Product p WHERE p.id = :id")
+    Optional<Product> findByIdForUpdate(@Param("id") String id);
 
     // Customer-centric: all products owned by a party
     @Query("""

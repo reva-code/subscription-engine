@@ -140,6 +140,27 @@ class ProductControllerTest {
     }
 
     @Test
+    void pauseProduct_overLimit_returns422TmfError() throws Exception {
+        when(productService.pauseProduct(eq("id-1"), any()))
+                .thenThrow(new PauseLimitExceededException(2));
+        PauseProductRequestDto request = PauseProductRequestDto.builder()
+                .resumeDate(java.time.LocalDate.now().plusDays(10))
+                .reason("travel")
+                .build();
+
+        mockMvc.perform(post(BASE + "/product/id-1/pause")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.code").value("422"))
+                .andExpect(jsonPath("$.reason").value("Pause Limit Exceeded"))
+                .andExpect(jsonPath("$.message").value(
+                        "Pause limit reached: at most 2 pauses are allowed in any rolling 12-month period."))
+                .andExpect(jsonPath("$.status").value(422))
+                .andExpect(jsonPath("$.['@type']").value("Error"));
+    }
+
+    @Test
     void createProduct_missingStatus_returns400() throws Exception {
         ProductCreateDto request = ProductCreateDto.builder()
                 .name("Jio Prime")

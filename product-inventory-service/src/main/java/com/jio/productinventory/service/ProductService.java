@@ -1,9 +1,11 @@
 package com.jio.productinventory.service;
 
 import com.jio.productinventory.client.CommunicationClient;
+import com.jio.productinventory.config.PauseLimitProperties;
 import com.jio.productinventory.dto.*;
 import com.jio.productinventory.entity.*;
 import com.jio.productinventory.events.ProductEventPublisher;
+import com.jio.productinventory.exception.PauseLimitExceededException;
 import com.jio.productinventory.exception.ProductNotFoundException;
 import com.jio.productinventory.mapper.ProductMapper;
 import com.jio.productinventory.repository.ProductRepository;
@@ -21,6 +23,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.CollectionUtils;
 
+import java.time.Clock;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.temporal.ChronoUnit;
@@ -33,12 +36,19 @@ import java.util.stream.Collectors;
 @Transactional
 public class ProductService {
 
+    /** History reason written by PATCH; such suspended rows are not counted as pauses. */
+    public static final String PATCH_STATUS_REASON = "Status updated via PATCH";
+
+    private static final int PAUSE_WINDOW_MONTHS = 12;
+
     private final ProductRepository productRepository;
     private final ProductStatusHistoryRepository productStatusHistoryRepository;
     private final ProductMapper mapper;
     private final ProductEventPublisher eventPublisher;
     private final HrefBuilder hrefBuilder;
     private final CommunicationClient communicationClient;
+    private final Clock clock;
+    private final PauseLimitProperties pauseLimitProperties;
 
     @Value("${product.pause.min-days:1}")
     private int pauseMinDays;
@@ -158,7 +168,7 @@ public class ProductService {
             if (newStatus != oldStatus) {
                 ProductStatusMachine.validate(oldStatus, newStatus);
                 statusChanged = true;
-                appendStatusHistory(product, oldStatus, newStatus, "Status updated via PATCH", null);
+                appendStatusHistory(product, oldStatus, newStatus, PATCH_STATUS_REASON, null);
             }
         }
 
@@ -206,12 +216,18 @@ public class ProductService {
     // ── PAUSE / RESUME ───────────────────────────────────────
 
     public ProductDto pauseProduct(String id, PauseProductRequestDto dto) {
-        Product product = productRepository.findByIdWithCollections(id)
+        // Lock first so that count + insert are serialised per product. Collections load
+        // lazily: findByIdWithCollections fails with MultipleBagFetchException.
+        Product product = productRepository.findByIdForUpdate(id)
                 .orElseThrow(() -> new ProductNotFoundException(id));
+        // Read the time only once the lock is held: a pause committed while this
+        // request waited must not be dated after the end of its window
+        OffsetDateTime now = OffsetDateTime.now(clock);
 
         ProductStatusType oldStatus = product.getStatus();
         ProductStatusMachine.validate(oldStatus, ProductStatusType.suspended);
         validateResumeDate(dto.getResumeDate());
+        enforcePauseLimit(id, now);
 
         product.setStatus(ProductStatusType.suspended);
         product.setPauseReason(dto.getReason());
@@ -268,6 +284,15 @@ public class ProductService {
             throw new IllegalArgumentException(
                     "resumeDate must be between " + pauseMinDays + " and " + pauseMaxDays +
                     " days from today.");
+        }
+    }
+
+    private void enforcePauseLimit(String productId, OffsetDateTime now) {
+        int max = pauseLimitProperties.getMaxPauses();
+        long counted = productStatusHistoryRepository.countPausesInWindow(
+                productId, PATCH_STATUS_REASON, now.minusMonths(PAUSE_WINDOW_MONTHS), now);
+        if (counted >= max) {
+            throw new PauseLimitExceededException(max);
         }
     }
 
@@ -414,7 +439,7 @@ public class ProductService {
                 .fromStatus(from != null ? from.name() : null)
                 .toStatus(to.name())
                 .reason(reason)
-                .changedAt(OffsetDateTime.now())
+                .changedAt(OffsetDateTime.now(clock))
                 .orderRefId(orderRefId)
                 .resumeDate(resumeDate)
                 .build();

@@ -13,6 +13,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.*;
+import com.jio.productinventory.dto.ExtendPauseRequestDto;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.servlet.support.ServletUriComponentsBuilder;
 
@@ -146,6 +147,25 @@ public class ProductController {
             @Valid @RequestBody PauseProductRequestDto dto) {
 
         return ResponseEntity.ok(productService.pauseProduct(id, dto));
+    }
+
+    // ── PATCH /product/{id}/pause ─────────────────────────────
+
+    @PatchMapping("/product/{id}/pause")
+    @Operation(summary = "Extends the pause of a suspended Product",
+               description = "Changes the resumeDate of a suspended Product. resumeDate must be " +
+                             "after today (Asia/Kolkata) and within 90 days of the original pause start.")
+    @ApiResponses({
+        @ApiResponse(responseCode = "200", description = "Pause extended"),
+        @ApiResponse(responseCode = "400", description = "Bad Request (invalid resumeDate)"),
+        @ApiResponse(responseCode = "404", description = "Not Found"),
+        @ApiResponse(responseCode = "422", description = "Invalid status transition")
+    })
+    public ResponseEntity<ProductDto> extendPause(
+            @PathVariable String id,
+            @RequestBody ExtendPauseRequestDto dto) {
+
+        return ResponseEntity.ok(productService.extendPause(id, dto));
     }
 
     // ── GET /product/{id}/statusHistory ──────────────────────

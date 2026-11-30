@@ -25,6 +25,9 @@ import java.time.LocalDate;
 import com.jio.productinventory.repository.ProductStatusHistoryRepository;
 
 import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
@@ -413,5 +416,262 @@ class ProductServiceTest {
         List<ProductStatusHistoryDto> result = service.getStatusHistory("id-1", "cust-001");
 
         assertThat(result).isEmpty();
+    }
+
+    // ── EXTEND PAUSE (PATCH /product/{id}/pause) ─────────────
+
+    private static final ZoneId KOLKATA = ZoneId.of("Asia/Kolkata");
+
+    private static LocalDate kolkataToday() {
+        return LocalDate.now(KOLKATA);
+    }
+
+    private static ExtendPauseRequestDto extend(LocalDate date) {
+        return ExtendPauseRequestDto.builder().resumeDate(date.toString()).build();
+    }
+
+    /** Suspended product whose only into-suspended row (pause start) is on pauseStartDay (Kolkata, noon). */
+    private Product buildSuspendedProduct(LocalDate pauseStartDay) {
+        Product product = Product.builder().status(ProductStatusType.suspended).build();
+        product.setId("prod-1");
+        product.getStatusHistory().add(ProductStatusHistory.builder()
+                .product(product)
+                .fromStatus("active")
+                .toStatus("suspended")
+                .changedAt(pauseStartDay.atTime(12, 0).atZone(KOLKATA).toOffsetDateTime())
+                .build());
+        return product;
+    }
+
+    private void stubFind(Product product) {
+        when(productRepository.findByIdWithCollections("prod-1")).thenReturn(Optional.of(product));
+    }
+
+    private void stubSave() {
+        when(productRepository.save(any(Product.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(mapper.toDto(any(Product.class))).thenReturn(ProductDto.builder().id("prod-1").build());
+    }
+
+    @Test
+    void extendPause_validDate_savesNewResumeDateAndSkipsSmsAndEvents() {
+        LocalDate start = kolkataToday().minusDays(20);
+        LocalDate newResume = kolkataToday().plusDays(10);
+        Product product = buildSuspendedProduct(start);
+        stubFind(product);
+        stubSave();
+
+        ProductDto result = service.extendPause("prod-1", extend(newResume));
+
+        assertThat(product.getResumeDate()).isEqualTo(newResume);
+        assertThat(result.getId()).isEqualTo("prod-1");
+        verify(productRepository).save(product);
+        verifyNoInteractions(communicationClient, eventPublisher);
+    }
+
+    @Test
+    void extendPause_pauseStartPlus90_accepted() {
+        LocalDate start = kolkataToday().minusDays(10);
+        Product product = buildSuspendedProduct(start);
+        stubFind(product);
+        stubSave();
+
+        service.extendPause("prod-1", extend(start.plusDays(90)));
+
+        assertThat(product.getResumeDate()).isEqualTo(start.plusDays(90));
+        verify(productRepository).save(product);
+    }
+
+    @Test
+    void extendPause_pauseStartPlus91_rejectedBeyondCap() {
+        LocalDate start = kolkataToday().minusDays(10);
+        Product product = buildSuspendedProduct(start);
+        stubFind(product);
+
+        assertThatThrownBy(() -> service.extendPause("prod-1", extend(start.plusDays(91))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageStartingWith("RESUME_DATE_BEYOND_CAP");
+        verify(productRepository, never()).save(any());
+    }
+
+    @Test
+    void extendPause_today_rejectedNotInFuture() {
+        Product product = buildSuspendedProduct(kolkataToday().minusDays(10));
+        stubFind(product);
+
+        assertThatThrownBy(() -> service.extendPause("prod-1", extend(kolkataToday())))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageStartingWith("RESUME_DATE_NOT_IN_FUTURE");
+        verify(productRepository, never()).save(any());
+    }
+
+    @Test
+    void extendPause_tomorrow_accepted() {
+        Product product = buildSuspendedProduct(kolkataToday().minusDays(10));
+        stubFind(product);
+        stubSave();
+
+        LocalDate tomorrow = kolkataToday().plusDays(1);
+        service.extendPause("prod-1", extend(tomorrow));
+
+        assertThat(product.getResumeDate()).isEqualTo(tomorrow);
+        verify(productRepository).save(product);
+    }
+
+    @Test
+    void extendPause_pastDate_rejectedNotInFuture() {
+        Product product = buildSuspendedProduct(kolkataToday().minusDays(10));
+        stubFind(product);
+
+        assertThatThrownBy(() -> service.extendPause("prod-1", extend(kolkataToday().minusDays(1))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageStartingWith("RESUME_DATE_NOT_IN_FUTURE");
+        verify(productRepository, never()).save(any());
+    }
+
+    @Test
+    void extendPause_nullBlankOrUnparseable_rejectedRequired() {
+        Product product = buildSuspendedProduct(kolkataToday().minusDays(10));
+        stubFind(product);
+
+        List<ExtendPauseRequestDto> bad = List.of(
+                ExtendPauseRequestDto.builder().resumeDate(null).build(),
+                ExtendPauseRequestDto.builder().resumeDate("  ").build(),
+                ExtendPauseRequestDto.builder().resumeDate("31-12-2026").build());
+        for (ExtendPauseRequestDto dto : bad) {
+            assertThatThrownBy(() -> service.extendPause("prod-1", dto))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageStartingWith("RESUME_DATE_REQUIRED");
+        }
+        verify(productRepository, never()).save(any());
+    }
+
+    @Test
+    void extendPause_notSuspended_422EvenWithInvalidDate() {
+        Product product = Product.builder().status(ProductStatusType.active).build();
+        product.setId("prod-1");
+        stubFind(product);
+
+        assertThatThrownBy(() -> service.extendPause("prod-1", extend(kolkataToday().minusDays(1))))
+                .isInstanceOf(InvalidStatusTransitionException.class)
+                .hasMessageContaining("Invalid Status Transition");
+        verify(productRepository, never()).save(any());
+    }
+
+    @Test
+    void extendPause_suspendedWithoutPauseStart_rejectedNoPauseStart() {
+        Product product = Product.builder().status(ProductStatusType.suspended).build();
+        product.setId("prod-1");
+        stubFind(product);
+
+        assertThatThrownBy(() -> service.extendPause("prod-1", extend(kolkataToday().minusDays(1))))
+                .isInstanceOf(InvalidStatusTransitionException.class)
+                .hasMessageStartingWith("RESUME_DATE_NO_PAUSE_START");
+        assertThat(product.getResumeDate()).isNull();
+        verify(productRepository, never()).save(any());
+    }
+
+    @Test
+    void extendPause_cumulativeCap_secondExtensionMeasuredFromOriginalPauseStart() {
+        LocalDate start = kolkataToday().minusDays(30);
+        Product product = buildSuspendedProduct(start);
+        // Prior extension to start+80: suspended -> suspended, must not count as a pause start.
+        product.getStatusHistory().add(ProductStatusHistory.builder()
+                .product(product)
+                .fromStatus("suspended")
+                .toStatus("suspended")
+                .changedAt(OffsetDateTime.now())
+                .resumeDate(start.plusDays(80))
+                .build());
+        stubFind(product);
+
+        assertThatThrownBy(() -> service.extendPause("prod-1", extend(start.plusDays(95))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageStartingWith("RESUME_DATE_BEYOND_CAP");
+        verify(productRepository, never()).save(any());
+
+        stubSave();
+        service.extendPause("prod-1", extend(start.plusDays(90)));
+        assertThat(product.getResumeDate()).isEqualTo(start.plusDays(90));
+        verify(productRepository).save(product);
+    }
+
+    @Test
+    void extendPause_unknownId_throwsNotFound() {
+        when(productRepository.findByIdWithCollections("prod-1")).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> service.extendPause("prod-1", extend(kolkataToday().plusDays(1))))
+                .isInstanceOf(ProductNotFoundException.class);
+        verify(productRepository, never()).save(any());
+    }
+
+    @Test
+    void extendPause_success_appendsExactlyOneSuspendedToSuspendedRowWithNewResumeDate() {
+        LocalDate start = kolkataToday().minusDays(20);
+        LocalDate newResume = kolkataToday().plusDays(10);
+        Product product = buildSuspendedProduct(start);
+        int before = product.getStatusHistory().size();
+        stubFind(product);
+        stubSave();
+
+        service.extendPause("prod-1", extend(newResume));
+
+        assertThat(product.getStatusHistory()).hasSize(before + 1);
+        ProductStatusHistory row = product.getStatusHistory().get(before);
+        assertThat(row.getFromStatus()).isEqualTo("suspended");
+        assertThat(row.getToStatus()).isEqualTo("suspended");
+        assertThat(row.getResumeDate()).isEqualTo(newResume);
+    }
+
+    @Test
+    void extendPause_fromNullIntoSuspendedRow_countsAsPauseStart() {
+        LocalDate start = kolkataToday().minusDays(10);
+        Product product = Product.builder().status(ProductStatusType.suspended).build();
+        product.setId("prod-1");
+        product.getStatusHistory().add(ProductStatusHistory.builder()
+                .product(product)
+                .fromStatus(null)
+                .toStatus("suspended")
+                .changedAt(start.atTime(12, 0).atZone(KOLKATA).toOffsetDateTime())
+                .build());
+        stubFind(product);
+
+        assertThatThrownBy(() -> service.extendPause("prod-1", extend(start.plusDays(91))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageStartingWith("RESUME_DATE_BEYOND_CAP");
+
+        stubSave();
+        service.extendPause("prod-1", extend(start.plusDays(90)));
+        assertThat(product.getResumeDate()).isEqualTo(start.plusDays(90));
+    }
+
+    @Test
+    void extendPause_latestIntoSuspendedRow_usesKolkataDayOfThatRowNotUtc() {
+        LocalDate start = kolkataToday().minusDays(10);
+        Product product = Product.builder().status(ProductStatusType.suspended).build();
+        product.setId("prod-1");
+        // Older pause start, well before the latest one: must be ignored.
+        product.getStatusHistory().add(ProductStatusHistory.builder()
+                .product(product)
+                .fromStatus("active")
+                .toStatus("suspended")
+                .changedAt(start.minusDays(60).atTime(12, 0).atZone(KOLKATA).toOffsetDateTime())
+                .build());
+        // Latest pause start: 00:30 Kolkata on `start`, i.e. the previous day in UTC.
+        product.getStatusHistory().add(ProductStatusHistory.builder()
+                .product(product)
+                .fromStatus("active")
+                .toStatus("suspended")
+                .changedAt(start.atTime(0, 30).atZone(KOLKATA).toOffsetDateTime()
+                        .withOffsetSameInstant(ZoneOffset.UTC))
+                .build());
+        stubFind(product);
+
+        assertThatThrownBy(() -> service.extendPause("prod-1", extend(start.plusDays(91))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageStartingWith("RESUME_DATE_BEYOND_CAP");
+
+        stubSave();
+        service.extendPause("prod-1", extend(start.plusDays(90)));
+        assertThat(product.getResumeDate()).isEqualTo(start.plusDays(90));
     }
 }

@@ -23,6 +23,7 @@ import org.springframework.util.CollectionUtils;
 
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
 import java.util.stream.Collectors;
@@ -164,6 +165,11 @@ public class ProductService {
 
         mapper.patchEntity(dto, product);
 
+        // Manual resume (suspended -> active) clears the pause start
+        if (oldStatus == ProductStatusType.suspended && product.getStatus() == ProductStatusType.active) {
+            product.setPausedAt(null);
+        }
+
         // Replace collections if provided in PATCH body
         if (!CollectionUtils.isEmpty(dto.getProductCharacteristic())) {
             product.getProductCharacteristic().clear();
@@ -216,6 +222,7 @@ public class ProductService {
         product.setStatus(ProductStatusType.suspended);
         product.setPauseReason(dto.getReason());
         product.setResumeDate(dto.getResumeDate());
+        product.setPausedAt(OffsetDateTime.now(ZoneOffset.UTC));
 
         appendStatusHistoryWithResume(product, oldStatus, ProductStatusType.suspended,
                 dto.getReason(), null, dto.getResumeDate());
@@ -247,6 +254,7 @@ public class ProductService {
                     product.setStatus(ProductStatusType.active);
                     product.setPauseReason(null);
                     product.setResumeDate(null);
+                    product.setPausedAt(null);
 
                     appendStatusHistoryWithResume(product, oldStatus, ProductStatusType.active,
                             "Automatic resume after pause window elapsed", null, null);

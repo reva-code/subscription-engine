@@ -41,5 +41,20 @@ class ProductMapperTest {
 
         assertThat(dto.getPauseReason()).isNull();
         assertThat(dto.getResumeDate()).isNull();
+        assertThat(dto.getPausedAt()).isNull();
+    }
+
+    @Test
+    void toDto_suspendedProduct_copiesPausedAt() {
+        java.time.OffsetDateTime pausedAt = java.time.OffsetDateTime.now(java.time.ZoneOffset.UTC);
+        Product product = Product.builder()
+                .id("prod-3")
+                .status(ProductStatusType.suspended)
+                .pausedAt(pausedAt)
+                .build();
+
+        ProductDto dto = mapper.toDto(product);
+
+        assertThat(dto.getPausedAt()).isEqualTo(pausedAt);
     }
 }

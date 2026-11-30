@@ -54,6 +54,59 @@ class ProductControllerTest {
     }
 
     @Test
+    void getProduct_suspended_returnsPausedAtIsoString() throws Exception {
+        OffsetDateTime pausedAt = OffsetDateTime.parse("2026-11-30T10:15:30Z");
+        ProductDto response = ProductDto.builder().id("p1").status("suspended").pausedAt(pausedAt).build();
+        when(productService.getProduct(eq("p1"), any())).thenReturn(response);
+
+        mockMvc.perform(get(BASE + "/product/p1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.pausedAt").value("2026-11-30T10:15:30Z"));
+    }
+
+    @Test
+    void getProduct_neverPaused_omitsPausedAt() throws Exception {
+        ProductDto response = ProductDto.builder().id("p2").status("active").build();
+        when(productService.getProduct(eq("p2"), any())).thenReturn(response);
+
+        mockMvc.perform(get(BASE + "/product/p2"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.pausedAt").doesNotExist());
+    }
+
+    @Test
+    void listProducts_returnsPausedAtPerItem() throws Exception {
+        ProductDto paused = ProductDto.builder().id("p3").status("suspended")
+                .pausedAt(OffsetDateTime.parse("2026-11-30T10:15:30Z")).build();
+        ProductDto active = ProductDto.builder().id("p4").status("active").build();
+        Page<ProductDto> page = new PageImpl<>(List.of(paused, active), PageRequest.of(0, 20), 2);
+        when(productService.listProducts(any(), any(), any(), any(), any(), any(), any(),
+                any(), any(), any(), anyInt(), anyInt(), any())).thenReturn(page);
+
+        mockMvc.perform(get(BASE + "/product"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].pausedAt").value("2026-11-30T10:15:30Z"))
+                .andExpect(jsonPath("$[1].pausedAt").doesNotExist());
+    }
+
+    @Test
+    void pauseProduct_responseIncludesPausedAt() throws Exception {
+        PauseProductRequestDto request = PauseProductRequestDto.builder()
+                .resumeDate(java.time.LocalDate.now().plusDays(10))
+                .reason("travel")
+                .build();
+        ProductDto response = ProductDto.builder().id("p5").status("suspended")
+                .pausedAt(OffsetDateTime.parse("2026-11-30T10:15:30Z")).build();
+        when(productService.pauseProduct(eq("p5"), any())).thenReturn(response);
+
+        mockMvc.perform(post(BASE + "/product/p5/pause")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.pausedAt").value("2026-11-30T10:15:30Z"));
+    }
+
+    @Test
     void getProduct_notFound_returns404() throws Exception {
         when(productService.getProduct(eq("missing"), any()))
                 .thenThrow(new ProductNotFoundException("missing"));

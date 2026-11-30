@@ -57,6 +57,9 @@ public class ProductDto {
     @JsonProperty("resumeDate")
     private LocalDate resumeDate;
 
+    @JsonProperty("pausedAt")
+    private OffsetDateTime pausedAt;
+
     @JsonProperty("billingAccount")
     private BillingAccountRefDto billingAccount;
 

@@ -44,6 +44,7 @@ public abstract class ProductMapper {
     @Mapping(target = "status", expression = "java(p.getStatus() != null ? p.getStatus().name() : null)")
     @Mapping(target = "pauseReason", source = "pauseReason")
     @Mapping(target = "resumeDate", source = "resumeDate")
+    @Mapping(target = "pausedAt", source = "pausedAt")
     public abstract ProductDto toDto(Product p);
 
     public abstract List<ProductDto> toDtoList(List<Product> products);
@@ -115,6 +116,7 @@ public abstract class ProductMapper {
     @Mapping(target = "productSpecName",    expression = "java(dto.getProductSpecification() != null ? dto.getProductSpecification().getName() : entity.getProductSpecName())")
     @Mapping(target = "productSpecVersion", expression = "java(dto.getProductSpecification() != null ? dto.getProductSpecification().getVersion() : entity.getProductSpecVersion())")
     @Mapping(target = "status", expression = "java(dto.getStatus() != null ? com.jio.productinventory.entity.ProductStatusType.valueOf(dto.getStatus()) : entity.getStatus())")
+    @Mapping(target = "pausedAt", ignore = true)
     public abstract void patchEntity(ProductUpdateDto dto, @MappingTarget Product entity);
 
     // ── Collection mappers ────────────────────────────────────

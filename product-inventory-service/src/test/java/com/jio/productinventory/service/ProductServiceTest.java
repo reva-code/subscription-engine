@@ -189,6 +189,114 @@ class ProductServiceTest {
     }
 
     @Test
+    void pauseProduct_fromActive_setsPausedAtToServerUtcTime() {
+        Product entity = buildActiveProduct();
+        PauseProductRequestDto request = PauseProductRequestDto.builder()
+                .resumeDate(LocalDate.now().plusDays(30))
+                .reason("customer travel")
+                .build();
+
+        when(productRepository.findByIdWithCollections("prod-1")).thenReturn(Optional.of(entity));
+        when(productRepository.save(any(Product.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(mapper.toDto(any(Product.class))).thenReturn(ProductDto.builder().id("prod-1").build());
+
+        java.time.OffsetDateTime before = java.time.OffsetDateTime.now(java.time.ZoneOffset.UTC);
+        service.pauseProduct("prod-1", request);
+        java.time.OffsetDateTime after = java.time.OffsetDateTime.now(java.time.ZoneOffset.UTC);
+
+        assertThat(entity.getPausedAt()).isNotNull();
+        assertThat(entity.getPausedAt().getOffset()).isEqualTo(java.time.ZoneOffset.UTC);
+        assertThat(entity.getPausedAt()).isBetween(before, after);
+    }
+
+    @Test
+    void pauseProduct_fromSuspended_rejectedAndPausedAtUnchanged() {
+        Product entity = buildActiveProduct();
+        entity.setStatus(ProductStatusType.suspended);
+        java.time.OffsetDateTime original = java.time.OffsetDateTime.now(java.time.ZoneOffset.UTC).minusDays(2);
+        entity.setPausedAt(original);
+        PauseProductRequestDto request = PauseProductRequestDto.builder()
+                .resumeDate(LocalDate.now().plusDays(10))
+                .reason("travel")
+                .build();
+
+        when(productRepository.findByIdWithCollections("prod-1")).thenReturn(Optional.of(entity));
+
+        assertThatThrownBy(() -> service.pauseProduct("prod-1", request))
+                .isInstanceOf(InvalidStatusTransitionException.class);
+        assertThat(entity.getPausedAt()).isEqualTo(original);
+        verify(productRepository, never()).save(any(Product.class));
+    }
+
+    @Test
+    void pauseProduct_eventPayloadCarriesPausedAt() {
+        Product entity = buildActiveProduct();
+        PauseProductRequestDto request = PauseProductRequestDto.builder()
+                .resumeDate(LocalDate.now().plusDays(10))
+                .reason("travel")
+                .build();
+
+        when(productRepository.findByIdWithCollections("prod-1")).thenReturn(Optional.of(entity));
+        when(productRepository.save(any(Product.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(mapper.toDto(any(Product.class))).thenAnswer(inv ->
+                ProductDto.builder().id("prod-1").pausedAt(((Product) inv.getArgument(0)).getPausedAt()).build());
+
+        service.pauseProduct("prod-1", request);
+
+        ArgumentCaptor<ProductDto> captor = ArgumentCaptor.forClass(ProductDto.class);
+        verify(eventPublisher).publishStateChange(captor.capture());
+        assertThat(captor.getValue().getPausedAt()).isNotNull();
+    }
+
+    @Test
+    void patchProduct_suspendedToActive_clearsPausedAt() {
+        Product entity = buildActiveProduct();
+        entity.setStatus(ProductStatusType.suspended);
+        entity.setPausedAt(OffsetDateTime.now(java.time.ZoneOffset.UTC).minusDays(1));
+
+        when(productRepository.findByIdWithCollections("prod-1")).thenReturn(Optional.of(entity));
+        doAnswer(inv -> {
+            Product p = inv.getArgument(1);
+            p.setStatus(ProductStatusType.active);
+            return null;
+        }).when(mapper).patchEntity(any(ProductUpdateDto.class), any(Product.class));
+        when(productRepository.save(any(Product.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(mapper.toDto(any(Product.class))).thenReturn(ProductDto.builder().id("prod-1").build());
+
+        service.patchProduct("prod-1", ProductUpdateDto.builder().status("active").build());
+
+        assertThat(entity.getStatus()).isEqualTo(ProductStatusType.active);
+        assertThat(entity.getPausedAt()).isNull();
+    }
+
+    @Test
+    void autoResumeExpiredPauses_clearsPausedAtOnlyForDueProducts() {
+        Product due = buildActiveProduct();
+        due.setStatus(ProductStatusType.suspended);
+        due.setResumeDate(LocalDate.now().minusDays(1));
+        due.setPausedAt(OffsetDateTime.now(java.time.ZoneOffset.UTC).minusDays(5));
+
+        Product notDue = buildActiveProduct();
+        notDue.setId("prod-2");
+        notDue.setStatus(ProductStatusType.suspended);
+        notDue.setResumeDate(LocalDate.now().plusDays(5));
+        OffsetDateTime notDueAt = OffsetDateTime.now(java.time.ZoneOffset.UTC).minusDays(1);
+        notDue.setPausedAt(notDueAt);
+
+        when(productRepository.findByStatus(eq(ProductStatusType.suspended), any(Pageable.class)))
+                .thenReturn(new PageImpl<>(List.of(due, notDue)));
+        when(productRepository.save(any(Product.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(mapper.toDto(any(Product.class))).thenReturn(ProductDto.builder().build());
+
+        service.autoResumeExpiredPauses();
+
+        assertThat(due.getStatus()).isEqualTo(ProductStatusType.active);
+        assertThat(due.getPausedAt()).isNull();
+        assertThat(notDue.getStatus()).isEqualTo(ProductStatusType.suspended);
+        assertThat(notDue.getPausedAt()).isEqualTo(notDueAt);
+    }
+
+    @Test
     void pauseProduct_publishesStateChangeEvent() {
         Product entity = buildActiveProduct();
         PauseProductRequestDto request = PauseProductRequestDto.builder()

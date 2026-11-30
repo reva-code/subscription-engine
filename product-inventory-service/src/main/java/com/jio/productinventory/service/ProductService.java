@@ -23,6 +23,7 @@ import org.springframework.util.CollectionUtils;
 
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
 import java.util.stream.Collectors;
@@ -157,6 +158,9 @@ public class ProductService {
             ProductStatusType newStatus = parseStatus(dto.getStatus());
             if (newStatus != oldStatus) {
                 ProductStatusMachine.validate(oldStatus, newStatus);
+                if (oldStatus == ProductStatusType.suspended && newStatus == ProductStatusType.active) {
+                    product.setPausedAt(null);
+                }
                 statusChanged = true;
                 appendStatusHistory(product, oldStatus, newStatus, "Status updated via PATCH", null);
             }
@@ -216,6 +220,7 @@ public class ProductService {
         product.setStatus(ProductStatusType.suspended);
         product.setPauseReason(dto.getReason());
         product.setResumeDate(dto.getResumeDate());
+        product.setPausedAt(OffsetDateTime.now(ZoneOffset.UTC).truncatedTo(ChronoUnit.SECONDS));
 
         appendStatusHistoryWithResume(product, oldStatus, ProductStatusType.suspended,
                 dto.getReason(), null, dto.getResumeDate());
@@ -247,6 +252,7 @@ public class ProductService {
                     product.setStatus(ProductStatusType.active);
                     product.setPauseReason(null);
                     product.setResumeDate(null);
+                    product.setPausedAt(null);
 
                     appendStatusHistoryWithResume(product, oldStatus, ProductStatusType.active,
                             "Automatic resume after pause window elapsed", null, null);
@@ -482,6 +488,7 @@ public class ProductService {
         if (!requested.contains("attachment"))              dto.setAttachment(null);
         if (!requested.contains("realizingResource"))       dto.setRealizingResource(null);
         if (!requested.contains("realizingService"))        dto.setRealizingService(null);
+        if (!requested.contains("pausedAt"))                dto.setPausedAt(null);
         return dto;
     }
 }

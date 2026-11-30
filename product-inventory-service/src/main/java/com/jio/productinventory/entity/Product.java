@@ -79,6 +79,9 @@ public class Product {
     @Column(name = "resume_date")
     private LocalDate resumeDate;
 
+    @Column(name = "paused_at")
+    private OffsetDateTime pausedAt;
+
     // ── Inline ProductOfferingRef ───────────────────────────────
     @Column(name = "product_offering_id", length = 36)
     private String productOfferingId;

@@ -1,5 +1,6 @@
 package com.jio.productinventory.controller;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jio.productinventory.dto.*;
 import com.jio.productinventory.exception.*;
@@ -12,9 +13,12 @@ import org.springframework.data.domain.*;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.List;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
@@ -150,5 +154,73 @@ class ProductControllerTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(request)))
                 .andExpect(status().isBadRequest());
+    }
+
+    // ── pausedAt wire format ─────────────────────────────────
+
+    @Test
+    void getProduct_suspendedWithPausedAt_returnsPausedAtAsZeroOffsetDateTime() throws Exception {
+        ProductDto dto = ProductDto.builder().id("id-1").status("suspended")
+                .pausedAt(OffsetDateTime.parse("2026-11-30T10:15:30Z")).build();
+        when(productService.getProduct(eq("id-1"), any())).thenReturn(dto);
+
+        String body = mockMvc.perform(get(BASE + "/product/id-1"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        JsonNode json = objectMapper.readTree(body);
+        assertThat(json.has("pausedAt")).isTrue();
+        OffsetDateTime parsed = OffsetDateTime.parse(json.get("pausedAt").asText());
+        assertThat(parsed.toInstant()).isEqualTo(OffsetDateTime.parse("2026-11-30T10:15:30Z").toInstant());
+        assertThat(parsed.getOffset()).isEqualTo(ZoneOffset.UTC);
+    }
+
+    @Test
+    void getProduct_neverPausedOrPrePause_omitsPausedAtField() throws Exception {
+        when(productService.getProduct(eq("id-1"), any()))
+                .thenReturn(ProductDto.builder().id("id-1").status("active").build());
+
+        String body = mockMvc.perform(get(BASE + "/product/id-1"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(objectMapper.readTree(body).has("pausedAt")).isFalse();
+    }
+
+    @Test
+    void pauseProduct_responseIncludesPausedAt() throws Exception {
+        PauseProductRequestDto request = PauseProductRequestDto.builder()
+                .resumeDate(LocalDate.now().plusDays(30))
+                .reason("travel")
+                .build();
+        ProductDto response = ProductDto.builder().id("id-1").status("suspended")
+                .pausedAt(OffsetDateTime.parse("2026-11-30T10:15:30Z")).build();
+        when(productService.pauseProduct(eq("id-1"), any())).thenReturn(response);
+
+        String body = mockMvc.perform(post(BASE + "/product/id-1/pause")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().is2xxSuccessful())
+                .andReturn().getResponse().getContentAsString();
+
+        JsonNode json = objectMapper.readTree(body);
+        assertThat(json.has("pausedAt")).isTrue();
+        assertThat(OffsetDateTime.parse(json.get("pausedAt").asText()).getOffset()).isEqualTo(ZoneOffset.UTC);
+    }
+
+    @Test
+    void listProducts_suspended_returnsPausedAt() throws Exception {
+        ProductDto dto = ProductDto.builder().id("id-1").status("suspended")
+                .pausedAt(OffsetDateTime.parse("2026-11-30T10:15:30Z")).build();
+        Page<ProductDto> page = new PageImpl<>(List.of(dto), PageRequest.of(0, 20), 1);
+
+        when(productService.listProducts(any(), any(), any(), any(), any(), any(),
+                any(), any(), any(), any(), anyInt(), anyInt(), any()))
+                .thenReturn(page);
+
+        mockMvc.perform(get(BASE + "/product")
+                        .param("status", "suspended").param("limit", "20").param("offset", "0"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].pausedAt").exists());
     }
 }

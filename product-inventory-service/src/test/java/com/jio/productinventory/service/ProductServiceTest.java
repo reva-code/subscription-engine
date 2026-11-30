@@ -20,6 +20,8 @@ import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.web.client.RestClientException;
+import org.springframework.web.client.RestTemplate;
 
 import java.time.LocalDate;
 import com.jio.productinventory.repository.ProductStatusHistoryRepository;
@@ -41,6 +43,7 @@ class ProductServiceTest {
     @Mock private ProductEventPublisher eventPublisher;
     @Mock private HrefBuilder hrefBuilder;
     @Mock private CommunicationClient communicationClient;
+    @Mock private RestTemplate restTemplate;
 
     @InjectMocks
     private ProductService service;
@@ -294,6 +297,52 @@ class ProductServiceTest {
         verify(productRepository, never()).save(any());
     }
 
+    @Test
+    void pauseProduct_communicationFailure_pauseStillSucceeds() {
+        Product entity = buildActiveProduct();
+        PauseProductRequestDto request = PauseProductRequestDto.builder()
+                .resumeDate(LocalDate.now().plusDays(10))
+                .reason("travel")
+                .build();
+
+        ProductDto expected = ProductDto.builder().id("prod-1").status("suspended").build();
+        when(productRepository.findByIdWithCollections("prod-1")).thenReturn(Optional.of(entity));
+        when(productRepository.save(any(Product.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(mapper.toDto(any(Product.class))).thenReturn(expected);
+        CommunicationClient realClient = new CommunicationClient(restTemplate);
+        ReflectionTestUtils.setField(realClient, "communicationServiceUrl",
+                "http://localhost:8088/tmf-api/communicationManagement/v4");
+        ReflectionTestUtils.setField(service, "communicationClient", realClient);
+        doThrow(new RestClientException("communication-service unavailable"))
+                .when(restTemplate).postForObject(anyString(), any(), eq(Object.class));
+
+        ProductDto result = service.pauseProduct("prod-1", request);
+
+        assertThat(result).isEqualTo(expected);
+        verify(productRepository).save(any(Product.class));
+        verify(eventPublisher).publishStateChange(expected);
+    }
+
+    @Test
+    void pauseProduct_failedPause_sendsNoSms() {
+        when(productRepository.findByIdWithCollections("missing-id")).thenReturn(Optional.empty());
+        PauseProductRequestDto request = PauseProductRequestDto.builder()
+                .resumeDate(LocalDate.now().plusDays(10))
+                .build();
+
+        assertThatThrownBy(() -> service.pauseProduct("missing-id", request))
+                .isInstanceOf(ProductNotFoundException.class);
+        verifyNoInteractions(communicationClient);
+
+        Product terminated = Product.builder().status(ProductStatusType.terminated).build();
+        terminated.setId("prod-2");
+        when(productRepository.findByIdWithCollections("prod-2")).thenReturn(Optional.of(terminated));
+
+        assertThatThrownBy(() -> service.pauseProduct("prod-2", request))
+                .isInstanceOf(InvalidStatusTransitionException.class);
+        verifyNoInteractions(communicationClient);
+    }
+
     // ── AUTO-RESUME ──────────────────────────────────────────
 
     @Test
@@ -336,6 +385,59 @@ class ProductServiceTest {
 
         verify(productRepository, never()).save(any());
         verify(eventPublisher, never()).publishStateChange(any());
+    }
+
+    @Test
+    void pauseProduct_smsStatesPausedAndResumeDate() {
+        Product entity = buildActiveProduct();
+        LocalDate resumeDate = LocalDate.now().plusDays(10);
+        PauseProductRequestDto request = PauseProductRequestDto.builder()
+                .resumeDate(resumeDate)
+                .reason("travel")
+                .build();
+
+        when(productRepository.findByIdWithCollections("prod-1")).thenReturn(Optional.of(entity));
+        when(productRepository.save(any(Product.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(mapper.toDto(any(Product.class))).thenReturn(ProductDto.builder().id("prod-1").build());
+
+        service.pauseProduct("prod-1", request);
+
+        ArgumentCaptor<String> bodyCaptor = ArgumentCaptor.forClass(String.class);
+        verify(communicationClient, times(1)).sendSms(eq("cust-1"), any(), any(), bodyCaptor.capture());
+        assertThat(bodyCaptor.getValue()).contains("paused").contains(resumeDate.toString());
+    }
+
+    @Test
+    void pauseProduct_rejectedResumeDate_sendsNoSms() {
+        Product entity = buildActiveProduct();
+        when(productRepository.findByIdWithCollections("prod-1")).thenReturn(Optional.of(entity));
+
+        PauseProductRequestDto request = PauseProductRequestDto.builder()
+                .resumeDate(LocalDate.now())
+                .build();
+
+        assertThatThrownBy(() -> service.pauseProduct("prod-1", request))
+                .isInstanceOf(IllegalArgumentException.class);
+        verifyNoInteractions(communicationClient);
+    }
+
+    @Test
+    void autoResumeExpiredPauses_sendsNoSms() {
+        Product due = Product.builder()
+                .status(ProductStatusType.suspended)
+                .resumeDate(LocalDate.now().minusDays(1))
+                .build();
+        due.setId("prod-due");
+
+        Page<Product> page = new PageImpl<>(List.of(due), PageRequest.of(0, 100), 1);
+        when(productRepository.findByStatus(eq(ProductStatusType.suspended), any(Pageable.class)))
+                .thenReturn(page);
+        when(productRepository.save(any(Product.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(mapper.toDto(any(Product.class))).thenReturn(ProductDto.builder().id("prod-due").build());
+
+        service.autoResumeExpiredPauses();
+
+        verifyNoInteractions(communicationClient);
     }
 
     // ── getStatusHistory ───────────────────────────────────────

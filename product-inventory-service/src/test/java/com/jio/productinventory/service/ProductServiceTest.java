@@ -1,10 +1,12 @@
 package com.jio.productinventory.service;
 
 import com.jio.productinventory.client.CommunicationClient;
+import com.jio.productinventory.config.PauseLimitProperties;
 import com.jio.productinventory.dto.*;
 import com.jio.productinventory.entity.*;
 import com.jio.productinventory.events.ProductEventPublisher;
 import com.jio.productinventory.exception.InvalidStatusTransitionException;
+import com.jio.productinventory.exception.PauseLimitExceededException;
 import com.jio.productinventory.exception.ProductNotFoundException;
 import com.jio.productinventory.mapper.ProductMapper;
 import com.jio.productinventory.repository.ProductRepository;
@@ -13,6 +15,7 @@ import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.*;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.domain.Page;
@@ -25,6 +28,8 @@ import java.time.LocalDate;
 import com.jio.productinventory.repository.ProductStatusHistoryRepository;
 
 import java.time.OffsetDateTime;
+import java.time.Clock;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
 
@@ -42,11 +47,17 @@ class ProductServiceTest {
     @Mock private HrefBuilder hrefBuilder;
     @Mock private CommunicationClient communicationClient;
 
-    @InjectMocks
+    private static final OffsetDateTime NOW = OffsetDateTime.parse("2026-06-15T10:00:00Z");
+
+    private final PauseLimitProperties pauseLimitProperties = new PauseLimitProperties();
+
     private ProductService service;
 
     @BeforeEach
     void setPauseWindow() {
+        service = new ProductService(productRepository, productStatusHistoryRepository, mapper,
+                eventPublisher, hrefBuilder, communicationClient,
+                Clock.fixed(NOW.toInstant(), ZoneOffset.UTC), pauseLimitProperties);
         ReflectionTestUtils.setField(service, "pauseMinDays", 1);
         ReflectionTestUtils.setField(service, "pauseMaxDays", 90);
     }
@@ -148,7 +159,7 @@ class ProductServiceTest {
                 .reason("customer travel")
                 .build();
 
-        when(productRepository.findByIdWithCollections("prod-1")).thenReturn(Optional.of(entity));
+        when(productRepository.findByIdForUpdate("prod-1")).thenReturn(Optional.of(entity));
         when(productRepository.save(any(Product.class))).thenAnswer(inv -> inv.getArgument(0));
         ProductDto expected = ProductDto.builder().id("prod-1").status("suspended").build();
         when(mapper.toDto(any(Product.class))).thenReturn(expected);
@@ -174,7 +185,7 @@ class ProductServiceTest {
                 .reason("customer travel")
                 .build();
 
-        when(productRepository.findByIdWithCollections("prod-1")).thenReturn(Optional.of(entity));
+        when(productRepository.findByIdForUpdate("prod-1")).thenReturn(Optional.of(entity));
         when(productRepository.save(any(Product.class))).thenAnswer(inv -> inv.getArgument(0));
         when(mapper.toDto(any(Product.class))).thenReturn(ProductDto.builder().id("prod-1").build());
 
@@ -196,7 +207,7 @@ class ProductServiceTest {
                 .reason("travel")
                 .build();
 
-        when(productRepository.findByIdWithCollections("prod-1")).thenReturn(Optional.of(entity));
+        when(productRepository.findByIdForUpdate("prod-1")).thenReturn(Optional.of(entity));
         when(productRepository.save(any(Product.class))).thenAnswer(inv -> inv.getArgument(0));
         ProductDto expected = ProductDto.builder().id("prod-1").status("suspended").build();
         when(mapper.toDto(any(Product.class))).thenReturn(expected);
@@ -215,7 +226,7 @@ class ProductServiceTest {
                 .reason("travel")
                 .build();
 
-        when(productRepository.findByIdWithCollections("prod-1")).thenReturn(Optional.of(entity));
+        when(productRepository.findByIdForUpdate("prod-1")).thenReturn(Optional.of(entity));
         when(productRepository.save(any(Product.class))).thenAnswer(inv -> inv.getArgument(0));
         when(mapper.toDto(any(Product.class))).thenReturn(ProductDto.builder().id("prod-1").build());
 
@@ -231,7 +242,7 @@ class ProductServiceTest {
         Product entity = Product.builder().status(ProductStatusType.suspended).build();
         entity.setId("prod-1");
 
-        when(productRepository.findByIdWithCollections("prod-1")).thenReturn(Optional.of(entity));
+        when(productRepository.findByIdForUpdate("prod-1")).thenReturn(Optional.of(entity));
 
         PauseProductRequestDto request = PauseProductRequestDto.builder()
                 .resumeDate(LocalDate.now().plusDays(10))
@@ -252,7 +263,7 @@ class ProductServiceTest {
         Product entity = Product.builder().status(status).build();
         entity.setId("prod-1");
 
-        when(productRepository.findByIdWithCollections("prod-1")).thenReturn(Optional.of(entity));
+        when(productRepository.findByIdForUpdate("prod-1")).thenReturn(Optional.of(entity));
 
         PauseProductRequestDto request = PauseProductRequestDto.builder()
                 .resumeDate(LocalDate.now().plusDays(10))
@@ -265,7 +276,7 @@ class ProductServiceTest {
     @Test
     void pauseProduct_resumeDateToday_rejected() {
         Product entity = buildActiveProduct();
-        when(productRepository.findByIdWithCollections("prod-1")).thenReturn(Optional.of(entity));
+        when(productRepository.findByIdForUpdate("prod-1")).thenReturn(Optional.of(entity));
 
         PauseProductRequestDto request = PauseProductRequestDto.builder()
                 .resumeDate(LocalDate.now())
@@ -281,7 +292,7 @@ class ProductServiceTest {
     @Test
     void pauseProduct_resumeDateBeyond90Days_rejected() {
         Product entity = buildActiveProduct();
-        when(productRepository.findByIdWithCollections("prod-1")).thenReturn(Optional.of(entity));
+        when(productRepository.findByIdForUpdate("prod-1")).thenReturn(Optional.of(entity));
 
         PauseProductRequestDto request = PauseProductRequestDto.builder()
                 .resumeDate(LocalDate.now().plusDays(91))
@@ -292,6 +303,151 @@ class ProductServiceTest {
 
         assertThat(entity.getStatus()).isEqualTo(ProductStatusType.active);
         verify(productRepository, never()).save(any());
+    }
+
+    // ── PAUSE LIMIT ──────────────────────────────────────────
+
+    private static final String OVER_LIMIT_MESSAGE =
+            "Pause limit reached: at most 2 pauses are allowed in any rolling 12-month period.";
+
+    private PauseProductRequestDto pauseRequest(int resumeInDays) {
+        return PauseProductRequestDto.builder()
+                .resumeDate(LocalDate.now().plusDays(resumeInDays))
+                .reason("travel")
+                .build();
+    }
+
+    private void stubPriorPauses(String productId, long count) {
+        when(productStatusHistoryRepository.countPausesInWindow(eq(productId), any(), any(), any()))
+                .thenReturn(count);
+    }
+
+    /** Count stub that applies the (from, until] window to the given pause timestamps. */
+    private void stubPriorPausesAt(OffsetDateTime... pausedAt) {
+        when(productStatusHistoryRepository.countPausesInWindow(eq("prod-1"), any(), any(), any()))
+                .thenAnswer(inv -> {
+                    OffsetDateTime from = inv.getArgument(2);
+                    OffsetDateTime until = inv.getArgument(3);
+                    return List.of(pausedAt).stream()
+                            .filter(t -> t.isAfter(from) && !t.isAfter(until))
+                            .count();
+                });
+    }
+
+    private Product stubActiveProduct() {
+        Product entity = buildActiveProduct();
+        when(productRepository.findByIdForUpdate("prod-1")).thenReturn(Optional.of(entity));
+        return entity;
+    }
+
+    private void assertAccepted(Product entity) {
+        service.pauseProduct(entity.getId(), pauseRequest(10));
+
+        assertThat(entity.getStatus()).isEqualTo(ProductStatusType.suspended);
+        assertThat(entity.getStatusHistory()).hasSize(1);
+        verify(productRepository).save(entity);
+    }
+
+    @ParameterizedTest
+    @ValueSource(longs = {0, 1})
+    void pauseProduct_underLimit_accepted(long priorPauses) {
+        Product entity = stubActiveProduct();
+        stubPriorPauses("prod-1", priorPauses);
+        when(productRepository.save(any(Product.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        assertAccepted(entity);
+    }
+
+    @Test
+    void pauseProduct_atLimit_rejectedWithExactMessageAndNoSideEffects() {
+        Product entity = stubActiveProduct();
+        stubPriorPauses("prod-1", 2);
+
+        assertThatThrownBy(() -> service.pauseProduct("prod-1", pauseRequest(10)))
+                .isInstanceOf(PauseLimitExceededException.class)
+                .hasMessage(OVER_LIMIT_MESSAGE);
+
+        assertThat(entity.getStatus()).isEqualTo(ProductStatusType.active);
+        assertThat(entity.getPauseReason()).isNull();
+        assertThat(entity.getResumeDate()).isNull();
+        assertThat(entity.getStatusHistory()).isEmpty();
+        verify(productRepository, never()).save(any());
+        verify(productStatusHistoryRepository, never()).save(any());
+        verifyNoInteractions(eventPublisher, communicationClient);
+    }
+
+    @Test
+    void pauseProduct_locksThenCountsBeforeAnyWriteOrPublish() {
+        stubActiveProduct();
+        when(productRepository.save(any(Product.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(mapper.toDto(any(Product.class))).thenReturn(ProductDto.builder().id("prod-1").build());
+
+        service.pauseProduct("prod-1", pauseRequest(10));
+
+        InOrder order = inOrder(productRepository, productStatusHistoryRepository,
+                eventPublisher, communicationClient);
+        order.verify(productRepository).findByIdForUpdate("prod-1");
+        order.verify(productStatusHistoryRepository).countPausesInWindow(
+                "prod-1", ProductService.PATCH_STATUS_REASON, NOW.minusMonths(12), NOW);
+        order.verify(productRepository).save(any());
+        order.verify(eventPublisher).publishStateChange(any());
+        order.verify(communicationClient).sendSms(any(), any(), any(), any());
+    }
+
+    @Test
+    void pauseProduct_pauseExactly12MonthsOld_notCounted() {
+        pauseLimitProperties.setMaxPauses(1);
+        Product entity = stubActiveProduct();
+        stubPriorPausesAt(NOW.minusMonths(12));
+        when(productRepository.save(any(Product.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        assertAccepted(entity);
+    }
+
+    @Test
+    void pauseProduct_pause12MonthsMinus1DayOld_counted() {
+        pauseLimitProperties.setMaxPauses(1);
+        stubActiveProduct();
+        stubPriorPausesAt(NOW.minusMonths(12).plusDays(1));
+
+        assertThatThrownBy(() -> service.pauseProduct("prod-1", pauseRequest(10)))
+                .isInstanceOf(PauseLimitExceededException.class);
+    }
+
+    @Test
+    void pauseProduct_historyDatedAtRequestTimeNotResumeDate() {
+        Product entity = stubActiveProduct();
+        when(productRepository.save(any(Product.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        service.pauseProduct("prod-1", pauseRequest(60));
+
+        assertThat(entity.getStatusHistory().get(0).getChangedAt()).isEqualTo(NOW);
+    }
+
+    @Test
+    void pauseProduct_configuredMax3_acceptsThirdPause() {
+        pauseLimitProperties.setMaxPauses(3);
+        Product entity = stubActiveProduct();
+        stubPriorPauses("prod-1", 2);
+        when(productRepository.save(any(Product.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        assertAccepted(entity);
+    }
+
+    @Test
+    void pauseProduct_limitIsPerProduct() {
+        stubActiveProduct();
+        Product other = buildActiveProduct();
+        other.setId("prod-2");
+        when(productRepository.findByIdForUpdate("prod-2")).thenReturn(Optional.of(other));
+        stubPriorPauses("prod-1", 2);
+        stubPriorPauses("prod-2", 0);
+        when(productRepository.save(any(Product.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        assertThatThrownBy(() -> service.pauseProduct("prod-1", pauseRequest(10)))
+                .isInstanceOf(PauseLimitExceededException.class);
+
+        assertAccepted(other);
     }
 
     // ── AUTO-RESUME ──────────────────────────────────────────

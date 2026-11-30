@@ -118,6 +118,8 @@ app:
   events:
     enabled: true
     async: true
+  subscription-pause:
+    max-pauses: 2          # per product, rolling 12 months; restart required
 
 product:
   pause:

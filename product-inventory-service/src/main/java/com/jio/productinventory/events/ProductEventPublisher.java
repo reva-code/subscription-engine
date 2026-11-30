@@ -65,7 +65,7 @@ public class ProductEventPublisher {
                 .domain("ProductInventory")
                 .timeOccurred(OffsetDateTime.now())
                 .event(ProductEvent.ProductEventPayload.builder()
-                        .product(product)
+                        .product(product.toBuilder().pausedAt(null).build())
                         .build())
                 .build();
     }

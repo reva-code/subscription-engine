@@ -14,7 +14,7 @@ import java.util.List;
  * null fields are excluded from serialization, and the mapper
  * only populates requested fields when a 'fields' param is present.
  */
-@Data @NoArgsConstructor @AllArgsConstructor @Builder
+@Data @NoArgsConstructor @AllArgsConstructor @Builder(toBuilder = true)
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public class ProductDto {
 
@@ -56,6 +56,9 @@ public class ProductDto {
 
     @JsonProperty("resumeDate")
     private LocalDate resumeDate;
+
+    @JsonProperty("pausedAt")
+    private OffsetDateTime pausedAt;
 
     @JsonProperty("billingAccount")
     private BillingAccountRefDto billingAccount;

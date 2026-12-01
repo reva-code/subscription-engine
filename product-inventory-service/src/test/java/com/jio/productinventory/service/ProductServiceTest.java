@@ -338,6 +338,186 @@ class ProductServiceTest {
         verify(eventPublisher, never()).publishStateChange(any());
     }
 
+    // ── EXTEND PAUSE ─────────────────────────────────────────
+
+    private Product suspendedProduct(LocalDate resumeDate) {
+        Product p = Product.builder()
+                .status(ProductStatusType.suspended)
+                .resumeDate(resumeDate)
+                .build();
+        p.setId("prod-1");
+        return p;
+    }
+
+    private ProductStatusHistory pauseStartRow(OffsetDateTime changedAt) {
+        return ProductStatusHistory.builder()
+                .fromStatus("active").toStatus("suspended").reason("Paused")
+                .changedAt(changedAt).build();
+    }
+
+    @Test
+    void extendPause_validDate_updatesStoredResumeDateAndKeepsSuspended() {
+        LocalDate newResume = LocalDate.now().plusDays(10);
+        Product product = suspendedProduct(LocalDate.now().plusDays(2));
+        OffsetDateTime start = OffsetDateTime.now().minusDays(20);
+
+        when(productRepository.findByIdWithCollections("prod-1")).thenReturn(Optional.of(product));
+        when(productStatusHistoryRepository.findPauseStart("prod-1"))
+                .thenReturn(Optional.of(pauseStartRow(start)));
+        when(productRepository.save(any(Product.class))).thenAnswer(inv -> inv.getArgument(0));
+        ProductDto expected = ProductDto.builder().id("prod-1").status("suspended").build();
+        when(mapper.toDto(any(Product.class))).thenReturn(expected);
+
+        ProductDto result = service.extendPause("prod-1", new ResumeDateUpdateDto(newResume));
+
+        assertThat(result).isEqualTo(expected);
+        ArgumentCaptor<Product> captor = ArgumentCaptor.forClass(Product.class);
+        verify(productRepository).save(captor.capture());
+        Product saved = captor.getValue();
+        assertThat(saved.getResumeDate()).isEqualTo(newResume);
+        assertThat(saved.getStatus()).isEqualTo(ProductStatusType.suspended);
+        assertThat(saved.getStatusHistory()).hasSize(1);
+        assertThat(saved.getStatusHistory().get(0).getFromStatus()).isEqualTo("suspended");
+        assertThat(saved.getStatusHistory().get(0).getToStatus()).isEqualTo("suspended");
+        assertThat(saved.getStatusHistory().get(0).getResumeDate()).isEqualTo(newResume);
+        verify(communicationClient, never()).sendSms(any(), any(), any(), any());
+        verify(eventPublisher, never()).publishStateChange(any());
+    }
+
+    @Test
+    void extendPause_resumeDateToday_rejectedWithNoWrite() {
+        Product product = suspendedProduct(LocalDate.now().plusDays(2));
+        when(productRepository.findByIdWithCollections("prod-1")).thenReturn(Optional.of(product));
+
+        assertThatThrownBy(() -> service.extendPause("prod-1", new ResumeDateUpdateDto(LocalDate.now())))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        assertThat(product.getResumeDate()).isEqualTo(LocalDate.now().plusDays(2));
+        assertThat(product.getStatusHistory()).isEmpty();
+        verify(productRepository, never()).save(any());
+    }
+
+    @Test
+    void extendPause_resumeDateInPast_rejectedWithNoWrite() {
+        Product product = suspendedProduct(LocalDate.now().plusDays(2));
+        when(productRepository.findByIdWithCollections("prod-1")).thenReturn(Optional.of(product));
+
+        assertThatThrownBy(() -> service.extendPause("prod-1",
+                new ResumeDateUpdateDto(LocalDate.now().minusDays(1))))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        verify(productRepository, never()).save(any());
+    }
+
+    @Test
+    void extendPause_beyondPauseStartPlus90_rejectedNamingRuleAndPauseStart() {
+        Product product = suspendedProduct(LocalDate.now().plusDays(2));
+        OffsetDateTime start = OffsetDateTime.now().minusDays(20);
+        LocalDate pauseStart = start.toLocalDate();
+
+        when(productRepository.findByIdWithCollections("prod-1")).thenReturn(Optional.of(product));
+        when(productStatusHistoryRepository.findPauseStart("prod-1"))
+                .thenReturn(Optional.of(pauseStartRow(start)));
+
+        LocalDate tooLate = pauseStart.plusDays(91);
+        assertThatThrownBy(() -> service.extendPause("prod-1", new ResumeDateUpdateDto(tooLate)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("90 days")
+                .hasMessageContaining(pauseStart.toString());
+
+        assertThat(product.getResumeDate()).isEqualTo(LocalDate.now().plusDays(2));
+        assertThat(product.getStatusHistory()).isEmpty();
+        verify(productRepository, never()).save(any());
+    }
+
+    @Test
+    void extendPause_exactlyPauseStartPlus90_accepted() {
+        Product product = suspendedProduct(LocalDate.now().plusDays(2));
+        OffsetDateTime start = OffsetDateTime.now().minusDays(20);
+        LocalDate boundary = start.toLocalDate().plusDays(90);
+
+        when(productRepository.findByIdWithCollections("prod-1")).thenReturn(Optional.of(product));
+        when(productStatusHistoryRepository.findPauseStart("prod-1"))
+                .thenReturn(Optional.of(pauseStartRow(start)));
+        when(productRepository.save(any(Product.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(mapper.toDto(any(Product.class))).thenReturn(ProductDto.builder().id("prod-1").build());
+
+        service.extendPause("prod-1", new ResumeDateUpdateDto(boundary));
+
+        assertThat(product.getResumeDate()).isEqualTo(boundary);
+        verify(productRepository).save(product);
+    }
+
+    @Test
+    void extendPause_productNotSuspended_throwsInvalidTransitionWithNoWrite() {
+        Product product = Product.builder().status(ProductStatusType.active).build();
+        product.setId("prod-1");
+        when(productRepository.findByIdWithCollections("prod-1")).thenReturn(Optional.of(product));
+
+        assertThatThrownBy(() -> service.extendPause("prod-1",
+                new ResumeDateUpdateDto(LocalDate.now().plusDays(5))))
+                .isInstanceOf(InvalidStatusTransitionException.class);
+
+        verify(productRepository, never()).save(any());
+    }
+
+    @Test
+    void extendPause_unknownId_throwsProductNotFoundWithNoWrite() {
+        when(productRepository.findByIdWithCollections("missing")).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> service.extendPause("missing",
+                new ResumeDateUpdateDto(LocalDate.now().plusDays(5))))
+                .isInstanceOf(ProductNotFoundException.class);
+
+        verify(productRepository, never()).save(any());
+    }
+
+    @Test
+    void extendPause_noPauseStartRow_throwsIllegalArgumentWithNoWrite() {
+        Product product = suspendedProduct(LocalDate.now().plusDays(2));
+        when(productRepository.findByIdWithCollections("prod-1")).thenReturn(Optional.of(product));
+        when(productStatusHistoryRepository.findPauseStart("prod-1")).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> service.extendPause("prod-1",
+                new ResumeDateUpdateDto(LocalDate.now().plusDays(5))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("pause start");
+
+        verify(productRepository, never()).save(any());
+    }
+
+    @Test
+    void extendPause_scheduler_leavesExtendedPauseSuspendedUntilNewDate() {
+        // Old stored resume date is due today: without the extension the scheduler would resume it.
+        Product product = suspendedProduct(LocalDate.now());
+        OffsetDateTime start = OffsetDateTime.now().minusDays(20);
+
+        when(productRepository.findByIdWithCollections("prod-1")).thenReturn(Optional.of(product));
+        when(productStatusHistoryRepository.findPauseStart("prod-1"))
+                .thenReturn(Optional.of(pauseStartRow(start)));
+        when(productRepository.save(any(Product.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(mapper.toDto(any(Product.class))).thenReturn(ProductDto.builder().id("prod-1").build());
+
+        LocalDate extended = LocalDate.now().plusDays(5);
+        service.extendPause("prod-1", new ResumeDateUpdateDto(extended));
+        assertThat(product.getResumeDate()).isEqualTo(extended);
+
+        Page<Product> page = new PageImpl<>(List.of(product), PageRequest.of(0, 100), 1);
+        when(productRepository.findByStatus(eq(ProductStatusType.suspended), any(Pageable.class)))
+                .thenReturn(page);
+
+        // Old date (today) has been replaced: scheduler must leave the product suspended.
+        service.autoResumeExpiredPauses();
+        assertThat(product.getStatus()).isEqualTo(ProductStatusType.suspended);
+        // Only the save from extendPause happened; the scheduler did not save.
+        verify(productRepository, times(1)).save(any());
+
+        // On the extended date: scheduler resumes it.
+        product.setResumeDate(LocalDate.now());
+        service.autoResumeExpiredPauses();
+        assertThat(product.getStatus()).isEqualTo(ProductStatusType.active);
+    }
+
     // ── getStatusHistory ───────────────────────────────────────
 
     @Test

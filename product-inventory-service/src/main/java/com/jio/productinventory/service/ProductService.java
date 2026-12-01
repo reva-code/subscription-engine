@@ -4,6 +4,7 @@ import com.jio.productinventory.client.CommunicationClient;
 import com.jio.productinventory.dto.*;
 import com.jio.productinventory.entity.*;
 import com.jio.productinventory.events.ProductEventPublisher;
+import com.jio.productinventory.exception.InvalidStatusTransitionException;
 import com.jio.productinventory.exception.ProductNotFoundException;
 import com.jio.productinventory.mapper.ProductMapper;
 import com.jio.productinventory.repository.ProductRepository;
@@ -231,6 +232,48 @@ public class ProductService {
     }
 
     /**
+     * Extends an active pause by changing the stored resume date. Status stays suspended.
+     * All checks run before any write: the resume date must be after today and on or
+     * before pauseStart + pauseMaxDays, where pauseStart is the latest
+     * transition into suspended from a non-suspended status.
+     */
+    public ProductDto extendPause(String id, ResumeDateUpdateDto dto) {
+        Product product = productRepository.findByIdWithCollections(id)
+                .orElseThrow(() -> new ProductNotFoundException(id));
+
+        if (product.getStatus() != ProductStatusType.suspended) {
+            throw new InvalidStatusTransitionException(
+                    "Product " + id + " is not suspended (status=" + product.getStatus() +
+                    "); only a suspended product's pause can be extended.");
+        }
+
+        LocalDate resumeDate = dto.getResumeDate();
+        validateFutureResumeDate(resumeDate);
+
+        LocalDate pauseStart = productStatusHistoryRepository.findPauseStart(id)
+                .map(h -> h.getChangedAt().toLocalDate())
+                .orElseThrow(() -> new IllegalArgumentException(
+                        "Cannot extend pause: no pause start found in status history for product " + id + "."));
+
+        LocalDate latestAllowed = pauseStart.plusDays(pauseMaxDays);
+        if (resumeDate.isAfter(latestAllowed)) {
+            throw new IllegalArgumentException(
+                    "resumeDate must be on or before " + pauseMaxDays +
+                    " days after pause start (" + pauseStart + "); latest allowed is " + latestAllowed + ".");
+        }
+
+        product.setResumeDate(resumeDate);
+        appendStatusHistoryWithResume(product, ProductStatusType.suspended, ProductStatusType.suspended,
+                "Pause extended", null, resumeDate);
+
+        Product saved = productRepository.save(product);
+        ProductDto result = mapper.toDto(saved);
+
+        log.info("Pause extended: id={} resumeDate={}", id, resumeDate);
+        return result;
+    }
+
+    /**
      * Scheduled job that resumes Products whose pause window has elapsed.
      * Runs hourly by default; overridable via product.pause.auto-resume-cron.
      */
@@ -259,6 +302,15 @@ public class ProductService {
             }
             pageNumber++;
         } while (page.hasNext());
+    }
+
+    /** Shared future rule: resumeDate must be strictly after today. */
+    private void validateFutureResumeDate(LocalDate resumeDate) {
+        LocalDate today = LocalDate.now();
+        if (!resumeDate.isAfter(today)) {
+            throw new IllegalArgumentException(
+                    "resumeDate must be after today (" + today + ").");
+        }
     }
 
     private void validateResumeDate(LocalDate resumeDate) {

@@ -148,6 +148,26 @@ public class ProductController {
         return ResponseEntity.ok(productService.pauseProduct(id, dto));
     }
 
+    // ── PATCH /product/{id}/resumeDate ───────────────────────
+
+    @PatchMapping("/product/{id}/resumeDate")
+    @Operation(summary = "Extends a suspended Product's pause",
+               description = "Changes the resume date of a suspended Product. Status stays suspended. " +
+                             "resumeDate must be after today and on or before pause start plus " +
+                             "product.pause.max-days (default 90).")
+    @ApiResponses({
+        @ApiResponse(responseCode = "200", description = "Pause extended"),
+        @ApiResponse(responseCode = "400", description = "Bad Request"),
+        @ApiResponse(responseCode = "404", description = "Not Found"),
+        @ApiResponse(responseCode = "422", description = "Product is not suspended")
+    })
+    public ResponseEntity<ProductDto> extendPauseResumeDate(
+            @PathVariable String id,
+            @Valid @RequestBody ResumeDateUpdateDto dto) {
+
+        return ResponseEntity.ok(productService.extendPause(id, dto));
+    }
+
     // ── GET /product/{id}/statusHistory ──────────────────────
 
     @GetMapping("/product/{id}/statusHistory")

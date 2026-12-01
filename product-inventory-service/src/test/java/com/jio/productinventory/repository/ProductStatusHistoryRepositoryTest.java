@@ -89,4 +89,36 @@ class ProductStatusHistoryRepositoryTest {
 
         assertThat(history).isEmpty();
     }
+
+    @Test
+    void findPauseStart_ignoresExtensionRows_returnsActiveToSuspendedRow() {
+        Product product = productRepository.save(buildProduct("Paused Plan"));
+
+        productStatusHistoryRepository.save(
+                buildHistory(product, null, "created", OffsetDateTime.parse("2024-01-01T00:00:00Z")));
+        productStatusHistoryRepository.save(
+                buildHistory(product, "active", "suspended", OffsetDateTime.parse("2024-02-01T00:00:00Z")));
+        productStatusHistoryRepository.save(
+                buildHistory(product, "suspended", "suspended", OffsetDateTime.parse("2024-03-01T00:00:00Z")));
+        em.flush();
+        em.clear();
+
+        ProductStatusHistory pauseStart =
+                productStatusHistoryRepository.findPauseStart(product.getId()).orElseThrow();
+
+        assertThat(pauseStart.getFromStatus()).isEqualTo("active");
+        assertThat(pauseStart.getToStatus()).isEqualTo("suspended");
+        assertThat(pauseStart.getChangedAt()).isEqualTo(OffsetDateTime.parse("2024-02-01T00:00:00Z"));
+    }
+
+    @Test
+    void findPauseStart_noSuspendedRow_returnsEmpty() {
+        Product product = productRepository.save(buildProduct("Active Plan"));
+        productStatusHistoryRepository.save(
+                buildHistory(product, null, "created", OffsetDateTime.parse("2024-01-01T00:00:00Z")));
+        em.flush();
+        em.clear();
+
+        assertThat(productStatusHistoryRepository.findPauseStart(product.getId())).isEmpty();
+    }
 }

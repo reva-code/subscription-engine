@@ -12,6 +12,7 @@ import org.springframework.data.domain.*;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.List;
 
@@ -135,6 +136,63 @@ class ProductControllerTest {
                 .thenThrow(new ProductNotFoundException("id-1"));
 
         mockMvc.perform(get(BASE + "/product/id-1/statusHistory").param("customerId", "cust-other"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("404"));
+    }
+
+    @Test
+    void extendPauseResumeDate_valid_returns200WithUpdatedDto() throws Exception {
+        ProductDto response = ProductDto.builder()
+                .id("id-1")
+                .status("suspended")
+                .resumeDate(LocalDate.of(2026, 12, 20))
+                .build();
+
+        when(productService.extendPause(eq("id-1"), any())).thenReturn(response);
+
+        mockMvc.perform(patch(BASE + "/product/id-1/resumeDate")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"resumeDate\":\"2026-12-20\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value("id-1"))
+                .andExpect(jsonPath("$.status").value("suspended"))
+                .andExpect(jsonPath("$.resumeDate").value("2026-12-20"));
+    }
+
+    @Test
+    void extendPauseResumeDate_ruleViolation_returns400() throws Exception {
+        when(productService.extendPause(eq("id-1"), any()))
+                .thenThrow(new IllegalArgumentException("resumeDate must be after today."));
+
+        mockMvc.perform(patch(BASE + "/product/id-1/resumeDate")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"resumeDate\":\"2020-01-01\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("400"))
+                .andExpect(jsonPath("$.reason").value("Bad Request"))
+                .andExpect(jsonPath("$['@type']").value("Error"));
+    }
+
+    @Test
+    void extendPauseResumeDate_notSuspended_returns422() throws Exception {
+        when(productService.extendPause(eq("id-1"), any()))
+                .thenThrow(new InvalidStatusTransitionException("not suspended"));
+
+        mockMvc.perform(patch(BASE + "/product/id-1/resumeDate")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"resumeDate\":\"2026-12-20\"}"))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.code").value("422"));
+    }
+
+    @Test
+    void extendPauseResumeDate_unknownId_returns404() throws Exception {
+        when(productService.extendPause(eq("missing"), any()))
+                .thenThrow(new ProductNotFoundException("missing"));
+
+        mockMvc.perform(patch(BASE + "/product/missing/resumeDate")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"resumeDate\":\"2026-12-20\"}"))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.code").value("404"));
     }

@@ -13,13 +13,12 @@ import java.util.Optional;
 @Repository
 public interface ProductRepository extends JpaRepository<Product, String>, JpaSpecificationExecutor<Product> {
 
-    // Full entity fetch with all collections (avoids N+1 for single GET)
+    // Single-product fetch. Hibernate cannot JOIN FETCH more than one List ("bag") in one query
+    // (MultipleBagFetchException), so only relatedParty is fetched here; the other collections load
+    // lazily inside the calling service transaction.
     @Query("""
         SELECT p FROM Product p
-        LEFT JOIN FETCH p.productCharacteristic
         LEFT JOIN FETCH p.relatedParty
-        LEFT JOIN FETCH p.productPrice
-        LEFT JOIN FETCH p.productTerm
         WHERE p.id = :id
         """)
     Optional<Product> findByIdWithCollections(@Param("id") String id);

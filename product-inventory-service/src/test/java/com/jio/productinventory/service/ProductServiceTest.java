@@ -166,8 +166,7 @@ class ProductServiceTest {
                 .reason("customer travel")
                 .build();
 
-        when(productRepository.findByIdWithCollections("prod-1")).thenReturn(Optional.of(entity));
-        stubPauseLock(entity);
+        when(productRepository.lockById("prod-1")).thenReturn(Optional.of(entity));
         when(productRepository.save(any(Product.class))).thenAnswer(inv -> inv.getArgument(0));
         ProductDto expected = ProductDto.builder().id("prod-1").status("suspended").build();
         when(mapper.toDto(any(Product.class))).thenReturn(expected);
@@ -193,8 +192,7 @@ class ProductServiceTest {
                 .reason("customer travel")
                 .build();
 
-        when(productRepository.findByIdWithCollections("prod-1")).thenReturn(Optional.of(entity));
-        stubPauseLock(entity);
+        when(productRepository.lockById("prod-1")).thenReturn(Optional.of(entity));
         when(productRepository.save(any(Product.class))).thenAnswer(inv -> inv.getArgument(0));
         when(mapper.toDto(any(Product.class))).thenReturn(ProductDto.builder().id("prod-1").build());
 
@@ -216,8 +214,7 @@ class ProductServiceTest {
                 .reason("travel")
                 .build();
 
-        when(productRepository.findByIdWithCollections("prod-1")).thenReturn(Optional.of(entity));
-        stubPauseLock(entity);
+        when(productRepository.lockById("prod-1")).thenReturn(Optional.of(entity));
         when(productRepository.save(any(Product.class))).thenAnswer(inv -> inv.getArgument(0));
         ProductDto expected = ProductDto.builder().id("prod-1").status("suspended").build();
         when(mapper.toDto(any(Product.class))).thenReturn(expected);
@@ -236,8 +233,7 @@ class ProductServiceTest {
                 .reason("travel")
                 .build();
 
-        when(productRepository.findByIdWithCollections("prod-1")).thenReturn(Optional.of(entity));
-        stubPauseLock(entity);
+        when(productRepository.lockById("prod-1")).thenReturn(Optional.of(entity));
         when(productRepository.save(any(Product.class))).thenAnswer(inv -> inv.getArgument(0));
         when(mapper.toDto(any(Product.class))).thenReturn(ProductDto.builder().id("prod-1").build());
 
@@ -253,7 +249,7 @@ class ProductServiceTest {
         Product entity = Product.builder().status(ProductStatusType.suspended).build();
         entity.setId("prod-1");
 
-        when(productRepository.findByIdWithCollections("prod-1")).thenReturn(Optional.of(entity));
+        when(productRepository.lockById("prod-1")).thenReturn(Optional.of(entity));
 
         PauseProductRequestDto request = PauseProductRequestDto.builder()
                 .resumeDate(LocalDate.now().plusDays(10))
@@ -274,7 +270,7 @@ class ProductServiceTest {
         Product entity = Product.builder().status(status).build();
         entity.setId("prod-1");
 
-        when(productRepository.findByIdWithCollections("prod-1")).thenReturn(Optional.of(entity));
+        when(productRepository.lockById("prod-1")).thenReturn(Optional.of(entity));
 
         PauseProductRequestDto request = PauseProductRequestDto.builder()
                 .resumeDate(LocalDate.now().plusDays(10))
@@ -287,7 +283,7 @@ class ProductServiceTest {
     @Test
     void pauseProduct_resumeDateToday_rejected() {
         Product entity = buildActiveProduct();
-        when(productRepository.findByIdWithCollections("prod-1")).thenReturn(Optional.of(entity));
+        when(productRepository.lockById("prod-1")).thenReturn(Optional.of(entity));
 
         PauseProductRequestDto request = PauseProductRequestDto.builder()
                 .resumeDate(LocalDate.now())
@@ -303,7 +299,7 @@ class ProductServiceTest {
     @Test
     void pauseProduct_resumeDateBeyond90Days_rejected() {
         Product entity = buildActiveProduct();
-        when(productRepository.findByIdWithCollections("prod-1")).thenReturn(Optional.of(entity));
+        when(productRepository.lockById("prod-1")).thenReturn(Optional.of(entity));
 
         PauseProductRequestDto request = PauseProductRequestDto.builder()
                 .resumeDate(LocalDate.now().plusDays(91))
@@ -318,11 +314,6 @@ class ProductServiceTest {
 
     // ── PAUSE LIMIT (rolling 12 months) ──────────────────────
 
-    /** Stubs the pause lock and the fresh status read to return the entity's current status. */
-    private void stubPauseLock(Product entity) {
-        when(productRepository.lockById(entity.getId())).thenReturn(Optional.of(entity));
-        when(productRepository.findStatusById(entity.getId())).thenReturn(Optional.of(entity.getStatus()));
-    }
 
     /** A Clock whose instant() calls are counted, so the one-read-per-request rule can be asserted. */
     private static Clock countingClock(AtomicInteger calls, Instant instant) {
@@ -344,8 +335,7 @@ class ProductServiceTest {
     @ValueSource(ints = {0, 1})
     void pauseProduct_firstAndSecondPauseInWindow_succeeds(int pausesAlreadyInWindow) {
         Product entity = buildActiveProduct();
-        when(productRepository.findByIdWithCollections("prod-1")).thenReturn(Optional.of(entity));
-        stubPauseLock(entity);
+        when(productRepository.lockById("prod-1")).thenReturn(Optional.of(entity));
         when(productStatusHistoryRepository.countByProductIdAndToStatusAndChangedAtGreaterThanEqual(
                 eq("prod-1"), eq("suspended"), any(OffsetDateTime.class))).thenReturn((long) pausesAlreadyInWindow);
         when(productRepository.save(any(Product.class))).thenAnswer(inv -> inv.getArgument(0));
@@ -363,8 +353,7 @@ class ProductServiceTest {
     @Test
     void pauseProduct_thirdPauseOverLimitOfTwo_rejectedWithNoWrites() {
         Product entity = buildActiveProduct();
-        when(productRepository.findByIdWithCollections("prod-1")).thenReturn(Optional.of(entity));
-        stubPauseLock(entity);
+        when(productRepository.lockById("prod-1")).thenReturn(Optional.of(entity));
         when(productStatusHistoryRepository.countByProductIdAndToStatusAndChangedAtGreaterThanEqual(
                 eq("prod-1"), eq("suspended"), any(OffsetDateTime.class))).thenReturn(2L);
 
@@ -387,8 +376,7 @@ class ProductServiceTest {
     void pauseProduct_limitMessageNamesConfiguredMax() {
         ProductService limitThree = newService(FIXED_CLOCK, 3);
         Product entity = buildActiveProduct();
-        when(productRepository.findByIdWithCollections("prod-1")).thenReturn(Optional.of(entity));
-        stubPauseLock(entity);
+        when(productRepository.lockById("prod-1")).thenReturn(Optional.of(entity));
         when(productStatusHistoryRepository.countByProductIdAndToStatusAndChangedAtGreaterThanEqual(
                 eq("prod-1"), eq("suspended"), any(OffsetDateTime.class))).thenReturn(3L);
 
@@ -402,8 +390,7 @@ class ProductServiceTest {
         ProductService svc = newService(Clock.fixed(Instant.parse("2026-12-10T00:00:00Z"), ZoneOffset.UTC), 2);
         Product entity = buildActiveProduct();
         OffsetDateTime since = OffsetDateTime.parse("2025-12-10T00:00:00Z");
-        when(productRepository.findByIdWithCollections("prod-1")).thenReturn(Optional.of(entity));
-        stubPauseLock(entity);
+        when(productRepository.lockById("prod-1")).thenReturn(Optional.of(entity));
         when(productStatusHistoryRepository.countByProductIdAndToStatusAndChangedAtGreaterThanEqual(
                 "prod-1", "suspended", since)).thenReturn(2L);
 
@@ -420,8 +407,7 @@ class ProductServiceTest {
         ProductService svc = newService(Clock.fixed(Instant.parse("2026-12-10T00:00:00Z"), ZoneOffset.UTC), 2);
         Product entity = buildActiveProduct();
         OffsetDateTime since = OffsetDateTime.parse("2025-12-10T00:00:00Z");
-        when(productRepository.findByIdWithCollections("prod-1")).thenReturn(Optional.of(entity));
-        stubPauseLock(entity);
+        when(productRepository.lockById("prod-1")).thenReturn(Optional.of(entity));
         // Repository excludes rows older than 'since'; the service must pass exactly that window start
         when(productStatusHistoryRepository.countByProductIdAndToStatusAndChangedAtGreaterThanEqual(
                 "prod-1", "suspended", since)).thenReturn(0L);
@@ -441,8 +427,7 @@ class ProductServiceTest {
         ProductService svc = newService(Clock.fixed(Instant.parse("2028-02-29T00:00:00Z"), ZoneOffset.UTC), 2);
         Product entity = buildActiveProduct();
         OffsetDateTime since = OffsetDateTime.parse("2027-02-28T00:00:00Z");
-        when(productRepository.findByIdWithCollections("prod-1")).thenReturn(Optional.of(entity));
-        stubPauseLock(entity);
+        when(productRepository.lockById("prod-1")).thenReturn(Optional.of(entity));
         when(productStatusHistoryRepository.countByProductIdAndToStatusAndChangedAtGreaterThanEqual(
                 "prod-1", "suspended", since)).thenReturn(0L);
         when(productRepository.save(any(Product.class))).thenAnswer(inv -> inv.getArgument(0));
@@ -460,8 +445,7 @@ class ProductServiceTest {
         Instant now = Instant.parse("2026-12-10T00:00:00Z");
         ProductService svc = newService(countingClock(clockReads, now), 2);
         Product entity = buildActiveProduct();
-        when(productRepository.findByIdWithCollections("prod-1")).thenReturn(Optional.of(entity));
-        stubPauseLock(entity);
+        when(productRepository.lockById("prod-1")).thenReturn(Optional.of(entity));
         when(productStatusHistoryRepository.countByProductIdAndToStatusAndChangedAtGreaterThanEqual(
                 eq("prod-1"), eq("suspended"), any(OffsetDateTime.class))).thenReturn(0L);
         when(productRepository.save(any(Product.class))).thenAnswer(inv -> inv.getArgument(0));
@@ -478,10 +462,9 @@ class ProductServiceTest {
     }
 
     @Test
-    void pauseProduct_locksAndReadsFreshStatusBeforeCounting() {
+    void pauseProduct_takesRowLockBeforeCounting() {
         Product entity = buildActiveProduct();
-        when(productRepository.findByIdWithCollections("prod-1")).thenReturn(Optional.of(entity));
-        stubPauseLock(entity);
+        when(productRepository.lockById("prod-1")).thenReturn(Optional.of(entity));
         when(productStatusHistoryRepository.countByProductIdAndToStatusAndChangedAtGreaterThanEqual(
                 eq("prod-1"), eq("suspended"), any(OffsetDateTime.class))).thenReturn(0L);
         when(productRepository.save(any(Product.class))).thenAnswer(inv -> inv.getArgument(0));
@@ -491,7 +474,6 @@ class ProductServiceTest {
 
         InOrder inOrder = inOrder(productRepository, productStatusHistoryRepository);
         inOrder.verify(productRepository).lockById("prod-1");
-        inOrder.verify(productRepository).findStatusById("prod-1");
         inOrder.verify(productStatusHistoryRepository).countByProductIdAndToStatusAndChangedAtGreaterThanEqual(
                 eq("prod-1"), eq("suspended"), any(OffsetDateTime.class));
     }
@@ -500,7 +482,7 @@ class ProductServiceTest {
     void pauseProduct_alreadySuspendedOverLimit_givesInvalidTransitionAndCountNotCalled() {
         Product entity = Product.builder().status(ProductStatusType.suspended).build();
         entity.setId("prod-1");
-        when(productRepository.findByIdWithCollections("prod-1")).thenReturn(Optional.of(entity));
+        when(productRepository.lockById("prod-1")).thenReturn(Optional.of(entity));
 
         assertThatThrownBy(() -> service.pauseProduct("prod-1", pauseRequest()))
                 .isInstanceOf(InvalidStatusTransitionException.class);
@@ -510,12 +492,11 @@ class ProductServiceTest {
     }
 
     @Test
-    void pauseProduct_raceLoserFreshStatusSuspended_givesInvalidTransitionAndCountNotCalled() {
-        // Snapshot read saw Active, but the winner committed a suspension before this request got the lock
-        Product entity = buildActiveProduct();
-        when(productRepository.findByIdWithCollections("prod-1")).thenReturn(Optional.of(entity));
+    void pauseProduct_raceLoserSeesCommittedSuspension_givesInvalidTransitionAndCountNotCalled() {
+        // The winner committed a suspension while this request waited for the row lock; the lock read returns it
+        Product entity = Product.builder().status(ProductStatusType.suspended).build();
+        entity.setId("prod-1");
         when(productRepository.lockById("prod-1")).thenReturn(Optional.of(entity));
-        when(productRepository.findStatusById("prod-1")).thenReturn(Optional.of(ProductStatusType.suspended));
 
         assertThatThrownBy(() -> service.pauseProduct("prod-1", pauseRequest()))
                 .isInstanceOf(InvalidStatusTransitionException.class);
@@ -531,8 +512,7 @@ class ProductServiceTest {
         // C12: the count is keyed only on toStatus = suspended, so a PATCH-written suspension (no reason,
         // no resume date) is counted like any other pause
         Product entity = buildActiveProduct();
-        when(productRepository.findByIdWithCollections("prod-1")).thenReturn(Optional.of(entity));
-        stubPauseLock(entity);
+        when(productRepository.lockById("prod-1")).thenReturn(Optional.of(entity));
         when(productStatusHistoryRepository.countByProductIdAndToStatusAndChangedAtGreaterThanEqual(
                 eq("prod-1"), eq("suspended"), any(OffsetDateTime.class))).thenReturn(2L);
 
@@ -547,8 +527,7 @@ class ProductServiceTest {
     void pauseProduct_autoResumedPauseStillCounted_limitReached() {
         // C5: product is active again after an auto-resume, but the earlier pause row still counts
         Product entity = buildActiveProduct();
-        when(productRepository.findByIdWithCollections("prod-1")).thenReturn(Optional.of(entity));
-        stubPauseLock(entity);
+        when(productRepository.lockById("prod-1")).thenReturn(Optional.of(entity));
         when(productStatusHistoryRepository.countByProductIdAndToStatusAndChangedAtGreaterThanEqual(
                 eq("prod-1"), eq("suspended"), any(OffsetDateTime.class))).thenReturn(2L);
 

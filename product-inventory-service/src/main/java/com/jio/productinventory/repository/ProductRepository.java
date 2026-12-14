@@ -63,7 +63,4 @@ public interface ProductRepository extends JpaRepository<Product, String>, JpaSp
     @Query("SELECT p FROM Product p WHERE p.id = :id")
     Optional<Product> lockById(@Param("id") String id);
 
-    // Current status read straight from the database (not from the persistence context)
-    @Query("SELECT p.status FROM Product p WHERE p.id = :id")
-    Optional<ProductStatusType> findStatusById(@Param("id") String id);
 }

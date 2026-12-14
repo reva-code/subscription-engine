@@ -211,19 +211,15 @@ public class ProductService {
     // ── PAUSE / RESUME ───────────────────────────────────────
 
     public ProductDto pauseProduct(String id, PauseProductRequestDto dto) {
-        Product product = productRepository.findByIdWithCollections(id)
+        // Serialize pause requests for this product (C11): take the row lock before reading anything, so a
+        // request that waited sees the committed status and is rejected as an invalid transition (C1),
+        // not as a stale-version conflict.
+        Product product = productRepository.lockById(id)
                 .orElseThrow(() -> new ProductNotFoundException(id));
 
-        ProductStatusType oldStatus = product.getStatus();
-        ProductStatusMachine.validate(oldStatus, ProductStatusType.suspended);
-        validateResumeDate(dto.getResumeDate());
-
-        // Serialize pause requests for this product, then re-read the status after the lock (C11, C1)
-        productRepository.lockById(id)
-                .orElseThrow(() -> new ProductNotFoundException(id));
-        ProductStatusType currentStatus = productRepository.findStatusById(id)
-                .orElseThrow(() -> new ProductNotFoundException(id));
+        ProductStatusType currentStatus = product.getStatus();
         ProductStatusMachine.validate(currentStatus, ProductStatusType.suspended);
+        validateResumeDate(dto.getResumeDate());
 
         OffsetDateTime requestTime = OffsetDateTime.now(clock);
         enforcePauseLimit(id, requestTime);

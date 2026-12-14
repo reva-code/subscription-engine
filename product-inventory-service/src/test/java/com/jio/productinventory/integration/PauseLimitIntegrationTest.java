@@ -1,6 +1,4 @@
 package com.jio.productinventory.integration;
-// SUPERSEDED: this file is emptied in the fix pass; the 422 body test moved to ProductControllerTest.
-// Kept as a comment-only file because the tool cannot delete files.
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jio.productinventory.dto.PauseProductRequestDto;
@@ -9,7 +7,8 @@ import com.jio.productinventory.entity.ProductStatusHistory;
 import com.jio.productinventory.entity.ProductStatusType;
 import com.jio.productinventory.repository.ProductRepository;
 import com.jio.productinventory.repository.ProductStatusHistoryRepository;
-import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.RepeatedTest;
+import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -19,15 +18,24 @@ import org.springframework.test.web.servlet.MockMvc;
 
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 /**
- * End-to-end pause-limit tests (C2 422 body) on the H2 'test' profile.
- * The C11 concurrent-race test is NOT here: it needs a real database (PostgreSQL/MariaDB Testcontainers),
- * which cannot be resolved in this offline build. See the fix-pass report.
+ * End-to-end pause tests on the H2 'test' profile (H2 takes the PESSIMISTIC_WRITE row lock, SELECT ... FOR UPDATE).
+ * C11: two simultaneous pause requests for one product; the row lock lets exactly one through.
  */
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -75,5 +83,50 @@ class PauseLimitIntegrationTest {
                 .resumeDate(LocalDate.now().plusDays(10))
                 .reason("travel")
                 .build());
+    }
+
+    // ── C11: concurrent pause requests ────────────────────────
+
+    @RepeatedTest(5)
+    void twoSimultaneousPausesOnlyOneSucceeds() throws Exception {
+        String id = seedActiveProduct();
+        String body = pauseBody();
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch go = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Callable<MvcResult> pause = () -> {
+                ready.countDown();
+                go.await();
+                return mockMvc.perform(post(BASE + "/product/" + id + "/pause")
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(body))
+                        .andReturn();
+            };
+            List<Future<MvcResult>> futures = new ArrayList<>();
+            futures.add(pool.submit(pause));
+            futures.add(pool.submit(pause));
+            assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
+            go.countDown();
+
+            List<Integer> statuses = new ArrayList<>();
+            String rejected = null;
+            for (Future<MvcResult> f : futures) {
+                MvcResult r = f.get(30, TimeUnit.SECONDS);
+                statuses.add(r.getResponse().getStatus());
+                if (r.getResponse().getStatus() == 422) {
+                    rejected = r.getResponse().getContentAsString();
+                }
+            }
+
+            assertThat(statuses).containsExactlyInAnyOrder(200, 422);
+            assertThat(rejected).contains("Invalid Status Transition");
+            assertThat(productRepository.findById(id).orElseThrow().getStatus()).isEqualTo(ProductStatusType.suspended);
+            assertThat(productStatusHistoryRepository.findByProductIdOrderByChangedAtAsc(id))
+                    .filteredOn(h -> "suspended".equals(h.getToStatus()))
+                    .hasSize(1);
+        } finally {
+            pool.shutdownNow();
+        }
     }
 }

@@ -79,6 +79,31 @@ class ProductStatusHistoryRepositoryTest {
     }
 
     @Test
+    void countPauses_boundaryInclusive_ignoresResumeRows() {
+        Product product = productRepository.save(buildProduct("Jio Plan"));
+        // Same instant as the window start, written with a non-UTC offset
+        OffsetDateTime windowStart = OffsetDateTime.parse("2025-12-10T05:30:00+05:30");
+
+        productStatusHistoryRepository.save(buildHistory(product, "active", "suspended", windowStart));          // counted (inclusive)
+        productStatusHistoryRepository.save(buildHistory(product, "active", "suspended",
+                windowStart.minusNanos(1_000))); // one microsecond earlier: not counted
+        productStatusHistoryRepository.save(buildHistory(product, null, "suspended",
+                OffsetDateTime.parse("2026-06-01T00:00:00Z"))); // PATCH-style suspension: counted
+        productStatusHistoryRepository.save(buildHistory(product, "suspended", "active",
+                OffsetDateTime.parse("2026-07-01T00:00:00Z"))); // resume row: not a pause, count unchanged
+        productStatusHistoryRepository.save(buildHistory(product, "created", "active",
+                OffsetDateTime.parse("2026-08-01T00:00:00Z"))); // active target: ignored
+        em.flush();
+        em.clear();
+
+        long count = productStatusHistoryRepository
+                .countByProductIdAndToStatusAndChangedAtGreaterThanEqual(
+                        product.getId(), "suspended", windowStart.withOffsetSameInstant(java.time.ZoneOffset.UTC));
+
+        assertThat(count).isEqualTo(2L);
+    }
+
+    @Test
     void findByProductIdOrderByChangedAtAsc_noHistory_returnsEmptyList() {
         Product product = productRepository.save(buildProduct("New Plan"));
         em.flush();

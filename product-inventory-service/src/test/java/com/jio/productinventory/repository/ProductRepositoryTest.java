@@ -1,5 +1,7 @@
 package com.jio.productinventory.repository;
 
+import com.jio.productinventory.config.JpaConfig;
+import org.springframework.context.annotation.Import;
 import com.jio.productinventory.entity.*;
 import org.junit.jupiter.api.*;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -17,9 +19,11 @@ import static org.assertj.core.api.Assertions.*;
  * Validates JPA mappings, queries, and constraints.
  */
 @DataJpaTest
+@Import(JpaConfig.class)
 @TestPropertySource(properties = {
     "spring.jpa.hibernate.ddl-auto=create-drop",
-    "spring.flyway.enabled=false"
+    "spring.flyway.enabled=false",
+    "spring.jpa.properties.hibernate.auto_quote_keyword=true"
 })
 class ProductRepositoryTest {
 

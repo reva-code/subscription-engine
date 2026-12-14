@@ -39,6 +39,19 @@ public class GlobalExceptionHandler {
                         .build());
     }
 
+    @ExceptionHandler(PauseLimitExceededException.class)
+    public ResponseEntity<TmfErrorDto> handlePauseLimit(PauseLimitExceededException ex) {
+        log.warn("Pause limit exceeded: {}", ex.getMessage());
+        return ResponseEntity.status(HttpStatus.UNPROCESSABLE_ENTITY)
+                .body(TmfErrorDto.builder()
+                        .code("422")
+                        .reason("Pause Limit Exceeded")
+                        .message(ex.getMessage())
+                        .status(422)
+                        .atType("Error")
+                        .build());
+    }
+
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ResponseEntity<TmfErrorDto> handleValidation(MethodArgumentNotValidException ex) {
         String details = ex.getBindingResult().getFieldErrors().stream()

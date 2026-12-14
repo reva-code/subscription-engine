@@ -1,9 +1,11 @@
 package com.jio.productinventory.service;
 
 import com.jio.productinventory.client.CommunicationClient;
+import com.jio.productinventory.config.SubscriptionPauseProperties;
 import com.jio.productinventory.dto.*;
 import com.jio.productinventory.entity.*;
 import com.jio.productinventory.events.ProductEventPublisher;
+import com.jio.productinventory.exception.PauseLimitExceededException;
 import com.jio.productinventory.exception.ProductNotFoundException;
 import com.jio.productinventory.mapper.ProductMapper;
 import com.jio.productinventory.repository.ProductRepository;
@@ -21,6 +23,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.CollectionUtils;
 
+import java.time.Clock;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.temporal.ChronoUnit;
@@ -39,6 +42,8 @@ public class ProductService {
     private final ProductEventPublisher eventPublisher;
     private final HrefBuilder hrefBuilder;
     private final CommunicationClient communicationClient;
+    private final Clock clock;
+    private final SubscriptionPauseProperties pauseProperties;
 
     @Value("${product.pause.min-days:1}")
     private int pauseMinDays;
@@ -213,12 +218,22 @@ public class ProductService {
         ProductStatusMachine.validate(oldStatus, ProductStatusType.suspended);
         validateResumeDate(dto.getResumeDate());
 
+        // Serialize pause requests for this product, then re-read the status after the lock (C11, C1)
+        productRepository.lockById(id)
+                .orElseThrow(() -> new ProductNotFoundException(id));
+        ProductStatusType currentStatus = productRepository.findStatusById(id)
+                .orElseThrow(() -> new ProductNotFoundException(id));
+        ProductStatusMachine.validate(currentStatus, ProductStatusType.suspended);
+
+        OffsetDateTime requestTime = OffsetDateTime.now(clock);
+        enforcePauseLimit(id, requestTime);
+
         product.setStatus(ProductStatusType.suspended);
         product.setPauseReason(dto.getReason());
         product.setResumeDate(dto.getResumeDate());
 
-        appendStatusHistoryWithResume(product, oldStatus, ProductStatusType.suspended,
-                dto.getReason(), null, dto.getResumeDate());
+        appendStatusHistoryWithResume(product, currentStatus, ProductStatusType.suspended,
+                dto.getReason(), null, dto.getResumeDate(), requestTime);
 
         Product saved = productRepository.save(product);
         ProductDto result = mapper.toDto(saved);
@@ -249,7 +264,7 @@ public class ProductService {
                     product.setResumeDate(null);
 
                     appendStatusHistoryWithResume(product, oldStatus, ProductStatusType.active,
-                            "Automatic resume after pause window elapsed", null, null);
+                            "Automatic resume after pause window elapsed", null, null, OffsetDateTime.now());
 
                     Product saved = productRepository.save(product);
                     ProductDto result = mapper.toDto(saved);
@@ -259,6 +274,20 @@ public class ProductService {
             }
             pageNumber++;
         } while (page.hasNext());
+    }
+
+    /**
+     * Rejects a pause when the product already started max pauses in the rolling 12 months ending at requestTime.
+     * Counts every transition into suspended (including PATCH-written ones), inclusive of the window start.
+     */
+    private void enforcePauseLimit(String productId, OffsetDateTime requestTime) {
+        OffsetDateTime since = requestTime.minusMonths(12);
+        long count = productStatusHistoryRepository.countByProductIdAndToStatusAndChangedAtGreaterThanEqual(
+                productId, ProductStatusType.suspended.name(), since);
+        int max = pauseProperties.maxPauses();
+        if (count >= max) {
+            throw new PauseLimitExceededException(max);
+        }
     }
 
     private void validateResumeDate(LocalDate resumeDate) {
@@ -408,13 +437,14 @@ public class ProductService {
                                      ProductStatusType to,
                                      String reason,
                                      String orderRefId,
-                                     LocalDate resumeDate) {
+                                     LocalDate resumeDate,
+                                     OffsetDateTime changedAt) {
         ProductStatusHistory h = ProductStatusHistory.builder()
                 .product(product)
                 .fromStatus(from != null ? from.name() : null)
                 .toStatus(to.name())
                 .reason(reason)
-                .changedAt(OffsetDateTime.now())
+                .changedAt(changedAt)
                 .orderRefId(orderRefId)
                 .resumeDate(resumeDate)
                 .build();

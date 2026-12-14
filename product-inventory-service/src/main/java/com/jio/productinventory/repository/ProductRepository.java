@@ -2,6 +2,7 @@ package com.jio.productinventory.repository;
 
 import com.jio.productinventory.entity.Product;
 import com.jio.productinventory.entity.ProductStatusType;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.*;
@@ -57,4 +58,13 @@ public interface ProductRepository extends JpaRepository<Product, String>, JpaSp
 
     // Existence check for product offering validation
     boolean existsByProductOfferingId(String productOfferingId);
+
+    // Row lock serializing pause requests for one product (held until the transaction ends)
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT p FROM Product p WHERE p.id = :id")
+    Optional<Product> lockById(@Param("id") String id);
+
+    // Current status read straight from the database (not from the persistence context)
+    @Query("SELECT p.status FROM Product p WHERE p.id = :id")
+    Optional<ProductStatusType> findStatusById(@Param("id") String id);
 }

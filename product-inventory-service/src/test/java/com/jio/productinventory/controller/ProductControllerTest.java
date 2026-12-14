@@ -94,6 +94,28 @@ class ProductControllerTest {
     }
 
     @Test
+    void pauseProduct_limitExceeded_returns422TmfErrorBody() throws Exception {
+        PauseProductRequestDto request = PauseProductRequestDto.builder()
+                .resumeDate(java.time.LocalDate.now().plusDays(10))
+                .reason("travel")
+                .build();
+
+        when(productService.pauseProduct(eq("id-1"), any()))
+                .thenThrow(new PauseLimitExceededException(2));
+
+        mockMvc.perform(post(BASE + "/product/id-1/pause")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.status").value(422))
+                .andExpect(jsonPath("$.code").value("422"))
+                .andExpect(jsonPath("$.reason").value("Pause Limit Exceeded"))
+                .andExpect(jsonPath("$.@type").value("Error"))
+                .andExpect(jsonPath("$.message").value(
+                        "Subscription pause limit reached: at most 2 pauses per rolling 12 months"));
+    }
+
+    @Test
     void deleteProduct_returns204() throws Exception {
         doNothing().when(productService).deleteProduct("id-1");
 

@@ -1,0 +1,36 @@
+# This repository's page in Backstage. Backstage reads this file from GitHub (main branch), so anyone who can
+# push to this repository, or open a pull request against it, can change the page: description, owner, links, tags.
+# Backstage picks up a merged change within a few minutes.
+#
+# The services built from this repository (one Backstage Component per Maven module) are generated from the code
+# graph by Change Intelligence and point back here with dependsOn.
+apiVersion: backstage.io/v1alpha1
+kind: Resource
+metadata:
+  name: subscription-engine-repo
+  title: subscription-engine (repository)
+  description: >-
+    Source of the Jio Subscription Engine: TMF Open API microservices in Java 17 and Spring Boot 3.3,
+    one Maven module per service.
+  annotations:
+    github.com/project-slug: reva-code/subscription-engine
+    backstage.io/source-location: url:https://github.com/reva-code/subscription-engine/tree/main/
+    # Change Intelligence indexes this repository into its code graph and analyses tickets against it
+    change-intel/role: indexed-repo
+  links:
+    - url: https://github.com/reva-code/subscription-engine
+      title: GitHub repository
+      icon: github
+    - url: https://github.com/reva-code/subscription-engine/pulls
+      title: Pull requests
+    - url: https://github.com/reva-code/subscription-engine/actions
+      title: CI (GitHub Actions)
+    - url: https://dev.azure.com/neha229303374/subscription-engine/_boards
+      title: Azure DevOps board
+    - url: http://localhost:3000/change-intel
+      title: Change Intelligence
+  tags: [java, spring-boot, maven, tmf-open-api]
+spec:
+  type: repository
+  owner: group:default/team-apex
+  system: system:default/subscription-engine
